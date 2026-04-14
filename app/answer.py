@@ -1,4 +1,4 @@
-"""Generate a grounded answer with citations via the Gemini API (google-genai)."""
+"""Generate grounded answers and retrieval queries via Gemini or Claude."""
 
 import os
 
@@ -55,11 +55,31 @@ If not, suggest 2-3 alternative search phrases using different vocabulary
 (synonyms, corporate terminology, specific names, different phrasings).
 One phrase per line, no numbering, no explanations."""
 
+def _get_provider() -> str:
+    return os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
 
-def _get_client_and_model():
+
+def _get_gemini_client_and_model():
     from google import genai
+
     model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite-preview")
     return genai.Client(), model
+
+
+def _get_claude_client_and_model():
+    import anthropic
+
+    model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-4-5")
+    return anthropic.Anthropic(), model
+
+
+def _extract_claude_text(response) -> str:
+    parts: list[str] = []
+    for block in response.content:
+        text = getattr(block, "text", "")
+        if text:
+            parts.append(text)
+    return "\n".join(parts).strip()
 
 
 def rewrite_queries(
@@ -76,10 +96,6 @@ def rewrite_queries(
 
     Returns a de-duplicated list of queries, always including the original question.
     """
-    from google.genai import types
-
-    client, model = _get_client_and_model()
-
     history = history or []
     conversation = "Conversation context:\n"
     for turn in history:
@@ -87,16 +103,32 @@ def rewrite_queries(
         conversation += f"{label}: {turn['text']}\n"
     conversation += f"\nQuestion: {question}"
 
-    response = client.models.generate_content(
-        model=model,
-        contents=conversation,
-        config=types.GenerateContentConfig(
-            system_instruction=REWRITE_INSTRUCTION,
+    provider = _get_provider()
+    if provider == "claude":
+        client, model = _get_claude_client_and_model()
+        response = client.messages.create(
+            model=model,
+            system=REWRITE_INSTRUCTION,
+            max_tokens=256,
             temperature=0.0,
-        ),
-    )
+            messages=[{"role": "user", "content": conversation}],
+        )
+        raw_text = _extract_claude_text(response)
+    else:
+        from google.genai import types
 
-    raw_lines = (response.text or "").splitlines()
+        client, model = _get_gemini_client_and_model()
+        response = client.models.generate_content(
+            model=model,
+            contents=conversation,
+            config=types.GenerateContentConfig(
+                system_instruction=REWRITE_INSTRUCTION,
+                temperature=0.0,
+            ),
+        )
+        raw_text = response.text or ""
+
+    raw_lines = raw_text.splitlines()
     parsed: list[str] = []
     for line in raw_lines:
         candidate = line.strip().lstrip("-*0123456789. ").strip()
@@ -119,25 +151,37 @@ def rewrite_query(history: list[dict] | None, question: str) -> str:
 
 def refine_queries(question: str, evidence: str, max_queries: int = 3) -> list[str]:
     """Evaluate retrieval evidence and suggest follow-up lexical queries if needed."""
-    from google.genai import types
-
-    client, model = _get_client_and_model()
     prompt = (
         f"Question: {question}\n\n"
         "Current retrieved email evidence:\n"
         f"{evidence or '[no evidence retrieved]'}"
     )
 
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=REFINE_INSTRUCTION,
+    provider = _get_provider()
+    if provider == "claude":
+        client, model = _get_claude_client_and_model()
+        response = client.messages.create(
+            model=model,
+            system=REFINE_INSTRUCTION,
+            max_tokens=256,
             temperature=0.0,
-        ),
-    )
+            messages=[{"role": "user", "content": prompt}],
+        )
+        text = _extract_claude_text(response)
+    else:
+        from google.genai import types
 
-    text = (response.text or "").strip()
+        client, model = _get_gemini_client_and_model()
+        response = client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=REFINE_INSTRUCTION,
+                temperature=0.0,
+            ),
+        )
+        text = (response.text or "").strip()
+
     if not text:
         return []
 
@@ -169,11 +213,32 @@ def generate_answer(
         evidence: formatted evidence bundle from retrieval.
         history: optional conversation history for multi-turn context.
     """
+    user_prompt = (
+        f"Question: {question}\n\n"
+        f"Evidence from the email archive:\n\n{evidence}"
+    )
+    provider = _get_provider()
+    if provider == "claude":
+        client, model = _get_claude_client_and_model()
+        messages = []
+        if history:
+            for turn in history:
+                role = "user" if turn["role"] == "user" else "assistant"
+                messages.append({"role": role, "content": turn["text"]})
+        messages.append({"role": "user", "content": user_prompt})
+        response = client.messages.create(
+            model=model,
+            system=SYSTEM_INSTRUCTION,
+            max_tokens=2048,
+            temperature=0.2,
+            messages=messages,
+        )
+        return _extract_claude_text(response)
+
     from google.genai import types
 
-    client, model = _get_client_and_model()
+    client, model = _get_gemini_client_and_model()
 
-    # Build multi-turn contents list
     contents = []
     if history:
         for turn in history:
@@ -183,10 +248,6 @@ def generate_answer(
                 parts=[types.Part(text=turn["text"])],
             ))
 
-    user_prompt = (
-        f"Question: {question}\n\n"
-        f"Evidence from the email archive:\n\n{evidence}"
-    )
     contents.append(types.Content(
         role="user",
         parts=[types.Part(text=user_prompt)],

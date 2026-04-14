@@ -17,6 +17,10 @@ DEFAULT_DB_PATH = "data/mailbox.db"
 ENV_FILE_NAME = ".env"
 
 
+def _get_provider() -> str:
+    return os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
+
+
 def _find_misnamed_env_files() -> list[str]:
     cwd = Path.cwd()
     candidates = []
@@ -32,16 +36,25 @@ def _find_misnamed_env_files() -> list[str]:
 
 
 def _require_api_key() -> None:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    provider = _get_provider()
+    if provider == "claude":
+        api_key_name = "ANTHROPIC_API_KEY"
+        api_key = os.environ.get(api_key_name, "").strip()
+        setup_hint = "https://console.anthropic.com/settings/keys"
+    else:
+        api_key_name = "GEMINI_API_KEY"
+        api_key = os.environ.get(api_key_name, "").strip()
+        setup_hint = "https://aistudio.google.com/apikey"
+
     if api_key:
         return
 
     env_path = Path.cwd() / ENV_FILE_NAME
-    print("Error: GEMINI_API_KEY is not configured.", file=sys.stderr)
+    print(f"Error: {api_key_name} is not configured.", file=sys.stderr)
     print(f"Expected file: {env_path}", file=sys.stderr)
     print("Add this line to the file:", file=sys.stderr)
-    print("  GEMINI_API_KEY=your-api-key", file=sys.stderr)
-    print("Get key: https://aistudio.google.com/apikey", file=sys.stderr)
+    print(f"  {api_key_name}=your-api-key", file=sys.stderr)
+    print(f"Get key: {setup_hint}", file=sys.stderr)
 
     misnamed = _find_misnamed_env_files()
     if misnamed:
@@ -55,7 +68,20 @@ def _require_api_key() -> None:
 
 def _is_invalid_api_key_error(error: Exception) -> bool:
     text = str(error).lower()
-    return "api key not valid" in text or "invalid api key" in text
+    return (
+        "api key not valid" in text
+        or "invalid api key" in text
+        or "authentication_error" in text
+        or "invalid x-api-key" in text
+        or "credit balance is too low" in text
+    )
+
+
+def _get_provider_error_details() -> tuple[str, str]:
+    provider = _get_provider()
+    if provider == "claude":
+        return ("ANTHROPIC_API_KEY", "https://console.anthropic.com/settings/keys")
+    return ("GEMINI_API_KEY", "https://aistudio.google.com/apikey")
 
 
 def _merge_hits(existing_hits: list[dict], new_hits: list[dict]) -> list[dict]:
@@ -156,9 +182,10 @@ def cmd_ask(args):
         answer = generate_answer(args.question, evidence)
     except Exception as e:
         if _is_invalid_api_key_error(e):
-            print("Error: GEMINI_API_KEY is invalid.", file=sys.stderr)
+            api_key_name, setup_hint = _get_provider_error_details()
+            print(f"Error: {api_key_name} is invalid.", file=sys.stderr)
             print(f"Update {Path.cwd() / ENV_FILE_NAME} with a valid key.", file=sys.stderr)
-            print("Get key: https://aistudio.google.com/apikey", file=sys.stderr)
+            print(f"Get key: {setup_hint}", file=sys.stderr)
         else:
             print("Error calling Gemini API.", file=sys.stderr)
             print(f"Details: {e}", file=sys.stderr)
@@ -216,9 +243,10 @@ def cmd_chat(args):
             answer = generate_answer(question, evidence, history=history)
         except Exception as e:
             if _is_invalid_api_key_error(e):
-                print("Error: GEMINI_API_KEY is invalid.", file=sys.stderr)
+                api_key_name, setup_hint = _get_provider_error_details()
+                print(f"Error: {api_key_name} is invalid.", file=sys.stderr)
                 print(f"Update {Path.cwd() / ENV_FILE_NAME} with a valid key.", file=sys.stderr)
-                print("Get key: https://aistudio.google.com/apikey\n", file=sys.stderr)
+                print(f"Get key: {setup_hint}\n", file=sys.stderr)
                 break
             else:
                 print(f"Error calling Gemini API: {e}\n", file=sys.stderr)

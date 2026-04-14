@@ -1,6 +1,6 @@
 # Gmail .mbox AI Q&A Knowledge Base
 
-A local CLI tool that ingests a Gmail Takeout `.mbox` export, indexes it with SQLite FTS5, and answers natural-language questions with source citations using Gemini.
+A local CLI tool that ingests a Gmail Takeout `.mbox` export, indexes it with SQLite FTS5, and answers natural-language questions with source citations using Gemini or Claude.
 
 ## Quick Start
 
@@ -11,7 +11,8 @@ cd mailkb
 bash setup.sh
 
 # 2) Add your API key to .env
-# Edit ./.env (project root) and set GEMINI_API_KEY from https://aistudio.google.com/apikey
+# Default provider: Claude Haiku 4.5
+# Edit ./.env (project root) and set ANTHROPIC_API_KEY from https://console.anthropic.com/settings/keys
 
 # 3) Activate the environment and ask questions
 source .venv/bin/activate
@@ -89,14 +90,17 @@ These fields support cleaner citations and stronger thread-relationship context 
 
 - **SQLite + FTS5**: best fit for a small mailbox corpus; no external infrastructure.
 - **CLI over web UI**: keeps focus on retrieval quality and reviewer setup speed.
-- **Gemini API**: simple API-key setup and lightweight SDK.
+- **Model provider**: supports Gemini and Claude; default `.env.example` is set to Claude Haiku 4.5.
 - **Parser artifact handling**: skips malformed `.mbox` records caused by stray `From ` boundaries.
 
 ## Environment Variables
 
 | Variable | Required | Description |
 |---|---|---|
-| `GEMINI_API_KEY` | Yes | API key from Google AI Studio |
+| `LLM_PROVIDER` | No | `claude` or `gemini` (defaults to `gemini` if unset) |
+| `ANTHROPIC_API_KEY` | Yes for Claude | API key from Anthropic Console |
+| `ANTHROPIC_MODEL` | No | Claude model alias or snapshot (`claude-haiku-4-5` by default) |
+| `GEMINI_API_KEY` | Yes for Gemini | API key from Google AI Studio |
 | `GEMINI_MODEL` | No | Gemini model name (optional override) |
 
 ## Run Without Install (optional)

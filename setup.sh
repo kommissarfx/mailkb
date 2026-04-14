@@ -26,7 +26,10 @@ pip install --quiet -e .
 if [ ! -f .env ]; then
     cp .env.example .env
     echo ""
-    echo "Created $(pwd)/.env — open it and add your GEMINI_API_KEY:"
+    echo "Created $(pwd)/.env — open it and add your model provider API key."
+    echo "Default .env.example is configured for Claude Haiku 4.5:"
+    echo "  https://console.anthropic.com/settings/keys"
+    echo "Gemini is still supported if you switch LLM_PROVIDER:"
     echo "  https://aistudio.google.com/apikey"
 else
     echo "Using existing $(pwd)/.env"
