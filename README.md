@@ -5,23 +5,20 @@ A local CLI tool that ingests a Gmail Takeout `.mbox` export, indexes it with SQ
 ## Quick Start
 
 ```bash
-# 1) Clone and run one-command setup
+# 1) Clone and run one-command setup (installs dependencies + ingests mailbox)
 git clone https://github.com/kommissarfx/mailkb.git
 cd mailkb
 bash setup.sh
 
-# 2) Activate the environment
-source .venv/bin/activate
-
-# 3) Add your API key to .env
+# 2) Add your API key to .env
 # Edit .env and set GEMINI_API_KEY from https://aistudio.google.com/apikey
 
-# 4) Ingest mailbox
-mailkb ingest "Takeout/Mail/All mail Including Spam and Trash.mbox"
-
-# 5) Ask a question
+# 3) Activate the environment and ask questions
+source .venv/bin/activate
 mailkb ask "What CRM did the team choose?"
 ```
+
+> `source .venv/bin/activate` is needed once per terminal session — it switches your shell to use the installed `mailkb` command.
 
 ## Public Commands
 

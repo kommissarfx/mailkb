@@ -32,10 +32,21 @@ else
     echo ".env already exists, skipping."
 fi
 
+# 5. Ingest the mailbox (no API key needed for this step)
+MBOX="Takeout/Mail/All mail Including Spam and Trash.mbox"
+if [ -f "$MBOX" ]; then
+    echo ""
+    echo "Ingesting mailbox..."
+    mailkb ingest "$MBOX"
+else
+    echo "Warning: mbox file not found at $MBOX — run ingest manually after setup."
+fi
+
 echo ""
-echo "Setup complete. Activate the environment with:"
+echo "Setup complete."
+echo ""
+echo "Each time you open a new terminal, activate the environment first:"
 echo "  source .venv/bin/activate"
 echo ""
-echo "Then ingest the mailbox and start asking questions:"
-echo "  mailkb ingest \"Takeout/Mail/All mail Including Spam and Trash.mbox\""
+echo "Then ask questions:"
 echo "  mailkb ask \"What CRM did the team choose?\""
