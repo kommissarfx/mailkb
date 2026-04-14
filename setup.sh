@@ -3,7 +3,18 @@ set -e
 
 echo "Setting up mailkb..."
 
-# 1. Create virtual environment
+# 1. Check Python version (3.10+ required)
+PYTHON_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+REQUIRED="3.10"
+if python3 -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)"; then
+    echo "Python $PYTHON_VERSION OK"
+else
+    echo "Error: Python $PYTHON_VERSION is too old. Python 3.10+ is required."
+    echo "Download it from: https://www.python.org/downloads/"
+    exit 1
+fi
+
+# 2. Create virtual environment
 python3 -m venv .venv
 source .venv/bin/activate
 
