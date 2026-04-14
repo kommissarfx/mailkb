@@ -11,7 +11,7 @@ from app.db import connect
 from app.parse_mbox import parse
 from app.ingest import ingest_messages, mailbox_summary
 from app.retrieve import search, search_many, format_evidence
-from app.answer import generate_answer, rewrite_queries
+from app.answer import generate_answer, rewrite_queries, refine_queries
 
 DEFAULT_DB_PATH = "data/mailbox.db"
 ENV_FILE_NAME = ".env"
@@ -58,6 +58,57 @@ def _is_invalid_api_key_error(error: Exception) -> bool:
     return "api key not valid" in text or "invalid api key" in text
 
 
+def _merge_hits(existing_hits: list[dict], new_hits: list[dict]) -> list[dict]:
+    merged: list[dict] = []
+    seen_message_ids: set[str] = set()
+
+    for hit in [*existing_hits, *new_hits]:
+        message_id = hit["gmail_message_id"]
+        if message_id in seen_message_ids:
+            continue
+        seen_message_ids.add(message_id)
+        merged.append(hit)
+
+    return merged
+
+
+def _retrieve_evidence(
+    conn,
+    question: str,
+    history: list[dict] | None = None,
+) -> tuple[list[dict], str]:
+    try:
+        retrieval_queries = rewrite_queries(history, question, max_queries=3)
+    except Exception:
+        retrieval_queries = [question]
+
+    refinement_question = retrieval_queries[0] if retrieval_queries else question
+    hits = search_many(conn, retrieval_queries)
+    evidence = format_evidence(hits)
+
+    for _ in range(2):
+        try:
+            refined_queries = refine_queries(refinement_question, evidence, max_queries=3)
+        except Exception:
+            break
+
+        if not refined_queries:
+            break
+
+        new_hits = search_many(conn, refined_queries)
+        if not new_hits:
+            break
+
+        merged_hits = _merge_hits(hits, new_hits)
+        if len(merged_hits) == len(hits):
+            break
+
+        hits = merged_hits
+        evidence = format_evidence(hits)
+
+    return hits, evidence
+
+
 def cmd_ingest(args):
     """Parse an .mbox file and load it into the database."""
     if not os.path.isfile(args.mbox_path):
@@ -93,20 +144,13 @@ def cmd_ask(args):
 
     _require_api_key()
 
-    try:
-        retrieval_queries = rewrite_queries([], args.question, max_queries=3)
-    except Exception:
-        retrieval_queries = [args.question]
-
     conn = connect(DEFAULT_DB_PATH)
-    hits = search_many(conn, retrieval_queries)
+    hits, evidence = _retrieve_evidence(conn, args.question)
     conn.close()
 
     if not hits:
         print("No relevant messages found for your question.")
         sys.exit(0)
-
-    evidence = format_evidence(hits)
 
     try:
         answer = generate_answer(args.question, evidence)
@@ -162,19 +206,11 @@ def cmd_chat(args):
             print("Goodbye!")
             break
 
-        # Rewrite user questions into multiple lexical retrieval queries.
-        try:
-            retrieval_queries = rewrite_queries(history, question, max_queries=3)
-        except Exception:
-            retrieval_queries = [question]
-
-        hits = search_many(conn, retrieval_queries)
+        hits, evidence = _retrieve_evidence(conn, question, history=history)
 
         if not hits:
             print("\nNo relevant messages found.\n")
             continue
-
-        evidence = format_evidence(hits)
 
         try:
             answer = generate_answer(question, evidence, history=history)

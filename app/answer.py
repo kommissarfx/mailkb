@@ -48,6 +48,13 @@ Output format rules:
 - No bullets
 - No extra text"""
 
+REFINE_INSTRUCTION = """\
+You are evaluating whether retrieved email evidence is sufficient to answer a question.
+If the emails clearly contain enough information, respond with: SUFFICIENT
+If not, suggest 2-3 alternative search phrases using different vocabulary
+(synonyms, corporate terminology, specific names, different phrasings).
+One phrase per line, no numbering, no explanations."""
+
 
 def _get_client_and_model():
     from google import genai
@@ -108,6 +115,46 @@ def rewrite_query(history: list[dict] | None, question: str) -> str:
     """Backward-compatible single-query helper used by older call sites."""
     queries = rewrite_queries(history=history, question=question, max_queries=1)
     return queries[0] if queries else question
+
+
+def refine_queries(question: str, evidence: str, max_queries: int = 3) -> list[str]:
+    """Evaluate retrieval evidence and suggest follow-up lexical queries if needed."""
+    from google.genai import types
+
+    client, model = _get_client_and_model()
+    prompt = (
+        f"Question: {question}\n\n"
+        "Current retrieved email evidence:\n"
+        f"{evidence or '[no evidence retrieved]'}"
+    )
+
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=REFINE_INSTRUCTION,
+            temperature=0.0,
+        ),
+    )
+
+    text = (response.text or "").strip()
+    if not text:
+        return []
+
+    if text.upper() == "SUFFICIENT":
+        return []
+
+    parsed: list[str] = []
+    for line in text.splitlines():
+        candidate = line.strip().lstrip("-*0123456789. ").strip()
+        if not candidate:
+            continue
+        if candidate.upper() == "SUFFICIENT":
+            return []
+        if candidate not in parsed:
+            parsed.append(candidate)
+
+    return parsed[:max_queries]
 
 
 def generate_answer(
