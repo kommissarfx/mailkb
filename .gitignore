@@ -5,6 +5,5 @@ data/mailbox.db-wal
 __pycache__/
 *.pyc
 .DS_Store
-Takeout/
 .venv/
 *.egg-info/
