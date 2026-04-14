@@ -95,7 +95,6 @@ def cmd_ask(args):
 
     try:
         retrieval_queries = rewrite_queries([], args.question, max_queries=3)
-        print(f"Using retrieval queries: {', '.join(retrieval_queries)}")
     except Exception:
         retrieval_queries = [args.question]
 
@@ -109,8 +108,6 @@ def cmd_ask(args):
 
     evidence = format_evidence(hits)
 
-    print(f"Found {len(hits)} relevant messages after thread expansion. Generating answer...\n")
-
     try:
         answer = generate_answer(args.question, evidence)
     except Exception as e:
@@ -119,9 +116,10 @@ def cmd_ask(args):
             print(f"Update {Path.cwd() / ENV_FILE_NAME} with a valid key.", file=sys.stderr)
             print("Get key: https://aistudio.google.com/apikey", file=sys.stderr)
         else:
-            print(f"Error calling Gemini API: {e}", file=sys.stderr)
-        print("\nRetrieved sources (answer generation failed):\n")
-        print(evidence)
+            print("Error calling Gemini API.", file=sys.stderr)
+            print(f"Details: {e}", file=sys.stderr)
+            print("\nRetrieved sources (answer generation failed):\n")
+            print(evidence)
         sys.exit(1)
 
     if not answer or not answer.strip():
@@ -167,7 +165,6 @@ def cmd_chat(args):
         # Rewrite user questions into multiple lexical retrieval queries.
         try:
             retrieval_queries = rewrite_queries(history, question, max_queries=3)
-            print(f"  [search: {', '.join(retrieval_queries)}]")
         except Exception:
             retrieval_queries = [question]
 
@@ -178,7 +175,6 @@ def cmd_chat(args):
             continue
 
         evidence = format_evidence(hits)
-        print(f"  [{len(hits)} messages found, generating answer...]\n")
 
         try:
             answer = generate_answer(question, evidence, history=history)
@@ -187,6 +183,7 @@ def cmd_chat(args):
                 print("Error: GEMINI_API_KEY is invalid.", file=sys.stderr)
                 print(f"Update {Path.cwd() / ENV_FILE_NAME} with a valid key.", file=sys.stderr)
                 print("Get key: https://aistudio.google.com/apikey\n", file=sys.stderr)
+                break
             else:
                 print(f"Error calling Gemini API: {e}\n", file=sys.stderr)
             continue
