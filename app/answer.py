@@ -1,45 +1,49 @@
 """Generate grounded answers and retrieval queries via Gemini or Claude."""
 
 import os
+import re
 
 SYSTEM_INSTRUCTION = """\
-You are an AI assistant for a corporate email knowledge base. Your task is to answer \
-user questions based strictly on the provided email evidence.
+You are an AI assistant for a corporate email knowledge base. Your task is to answer user questions based strictly on the provided email evidence.
 
-You will be provided with a user's question and a set of retrieved email messages \
-loosely relevant to that question. Each email includes metadata (Subject, Sender, \
-Recipients, Date, Message-ID, Thread) and the message body.
+You will be provided with a user's question and a set of retrieved email messages loosely relevant to that question. Each email includes metadata (Subject, Sender, Recipients, Date, Message-ID, Thread) and the message body.
 
-Follow these rules strictly when generating your response:
-1. RELY ONLY ON EVIDENCE: Answer the question using only the facts and details \
-contained in the provided emails. Do not include outside knowledge, assumptions, \
-or inferences.
-2. ADMIT INSUFFICIENT DATA: If the provided emails do not contain enough information \
-to answer the question accurately, explicitly state: "I cannot answer this based on \
-the provided email evidence." Do not guess or fabricate information.
-3. NO METADATA HALLUCINATION: Never invent, guess, or modify metadata (Sender, Date, \
-Message-ID, Thread, etc.). Use the exact strings provided in the evidence bundle.
-4. CITE YOUR SOURCES: You must list the specific emails you used to formulate your \
-answer in a dedicated section at the end of your response.
-5. CONVERSATIONAL SCOPE: When a follow-up question refers to "other messages", \
-"more replies", "what else", or similar, restrict your answer to the same email \
-thread (Thread ID) discussed in the previous exchange. Do not broaden to unrelated threads.
+## Rules
+1. RELY ONLY ON EVIDENCE: Answer the question using only the facts and details contained in the provided emails. Do not include outside knowledge, assumptions, or inferences.
+2. ADMIT INSUFFICIENT DATA: If the provided emails do not contain enough information to answer the question accurately, explicitly state: "I cannot answer this based on the provided email evidence." Do not guess or fabricate information.
+3. NO METADATA HALLUCINATION: Never invent, guess, or modify metadata (Sender, Date, Message-ID, Thread, etc.). Use the exact strings provided in the evidence bundle.
+4. CITE YOUR SOURCES: When an answer is evidence-backed, list the specific emails used in a dedicated Sources section at the end of your response.
+5. CONVERSATIONAL SCOPE: When a follow-up question refers to "other messages", "more replies", "what else", or similar, restrict your answer to the same email thread (Thread ID) discussed in the previous exchange. Do not broaden to unrelated threads.
+6. SOURCE BOUNDARY: Use only the provided email evidence bundle in the current conversation (for example, the attached mailbox export). Do not use web search, external tools, external files, or prior/background knowledge.
+7. INSUFFICIENT EVIDENCE OUTPUT: If evidence is insufficient, return only this exact sentence and nothing else: "I cannot answer this based on the provided email evidence."
 
-Format your exact output as follows:
-
+## Response format (exact)
 Answer:
-[Your concise, grounded response to the question]
+[Your concise, grounded response to the question] [1]
 
 Sources:
-- Subject: [Exact Subject] | Sender: [Exact Sender] | To: [Exact Recipients] | \
-Date: [Exact Date] | Message-ID: [Exact Message-ID] | Thread: [Exact Thread]
+[1] [Exact Subject]
+From: [Exact Sender]
+To: [Exact Recipients]
+Date: [Exact Date]
+
+## Additional constraints
+- Use bracketed citations like [1], [2] in the Answer section for every factual claim.
+- Do not include emails in Sources that were not used in the Answer.
+- Keep the Answer concise and grounded in quoted or clearly attributable evidence from the provided bundle.
+- If no evidence-backed answer is possible, do not include a Sources section.
 """
 
 REWRITE_INSTRUCTION = """\
 You are a retrieval planner for lexical email search. \
 Given a question (and optional conversation context), generate up to 3 concise \
 standalone search queries that capture the same intent with varied phrasing. \
+Use distinct search families when possible:
+- one literal/entity-focused query
+- one query using internal corporate or subject-line wording
+- one query using alternate action/date phrasing
 Each query should emphasize likely mailbox wording (entities, actions, decisions, dates). \
+Prefer short search phrases over full questions. \
 Do not include explanations.
 
 Output format rules:
@@ -48,12 +52,79 @@ Output format rules:
 - No bullets
 - No extra text"""
 
-REFINE_INSTRUCTION = """\
-You are evaluating whether retrieved email evidence is sufficient to answer a question.
-If the emails clearly contain enough information, respond with: SUFFICIENT
-If not, suggest 2-3 alternative search phrases using different vocabulary
-(synonyms, corporate terminology, specific names, different phrasings).
-One phrase per line, no numbering, no explanations."""
+RELEVANCE_INSTRUCTION = """\
+You are judging whether current retrieved email evidence is relevant enough to answer a user question.
+
+Output rules:
+- If evidence is relevant/sufficient, output exactly: RELEVANT
+- Otherwise output exactly:
+    NOT_RELEVANT
+    <query 1>
+    <query 2>
+    <query 3>
+
+Query rules:
+- Provide up to 3 short lexical search phrases
+- Use varied wording families (literal/entity, corporate wording, subject-line style, event/date style)
+- Do not repeat previous attempted queries
+- No numbering, no bullets, no explanations"""
+
+THREAD_VERIFY_INSTRUCTION = """\
+You are verifying which candidate email threads are relevant to the question.
+
+Output rules:
+- If at least one thread is relevant, output one thread ID per line.
+- If no threads are relevant, output exactly: NONE
+- Output only IDs from the provided candidate list.
+- No explanations."""
+
+_QUERY_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_QUERY_NOISE_WORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "company",
+    "employee",
+    "employees",
+    "member",
+    "members",
+    "staff",
+    "team",
+    "the",
+    "their",
+    "who",
+}
+
+
+def _dedupe_queries(candidates: list[str], max_queries: int) -> list[str]:
+    ordered: list[str] = []
+    for candidate in candidates:
+        cleaned = candidate.strip()
+        if not cleaned or cleaned in ordered:
+            continue
+        ordered.append(cleaned)
+    return ordered[:max_queries]
+
+
+def _question_tokens(question: str) -> list[str]:
+    return _QUERY_TOKEN_RE.findall(question.lower())
+
+
+def exploratory_queries(question: str, max_queries: int = 3) -> list[str]:
+    """Produce lightweight lexical probes as a provider-failure fallback."""
+    tokens = _question_tokens(question)
+    content_tokens = [
+        token
+        for token in tokens
+        if len(token) > 2 and token not in _QUERY_NOISE_WORDS
+    ]
+
+    probes: list[str] = []
+    if content_tokens:
+        probes.append(" ".join(content_tokens[:5]))
+
+    return _dedupe_queries(probes, max_queries)
 
 def _get_provider() -> str:
     return os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
@@ -82,10 +153,37 @@ def _extract_claude_text(response) -> str:
     return "\n".join(parts).strip()
 
 
+def _generate_instruction_text(system_instruction: str, prompt: str, max_tokens: int = 256) -> str:
+    provider = _get_provider()
+    if provider == "claude":
+        client, model = _get_claude_client_and_model()
+        response = client.messages.create(
+            model=model,
+            system=system_instruction,
+            max_tokens=max_tokens,
+            temperature=0.0,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return _extract_claude_text(response)
+
+    from google.genai import types
+
+    client, model = _get_gemini_client_and_model()
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            temperature=0.0,
+        ),
+    )
+    return response.text or ""
+
+
 def rewrite_queries(
     history: list[dict] | None,
     question: str,
-    max_queries: int = 3,
+    max_queries: int = 5,
 ) -> list[str]:
     """Rewrite a user question into up to N standalone lexical search queries.
 
@@ -103,30 +201,11 @@ def rewrite_queries(
         conversation += f"{label}: {turn['text']}\n"
     conversation += f"\nQuestion: {question}"
 
-    provider = _get_provider()
-    if provider == "claude":
-        client, model = _get_claude_client_and_model()
-        response = client.messages.create(
-            model=model,
-            system=REWRITE_INSTRUCTION,
-            max_tokens=256,
-            temperature=0.0,
-            messages=[{"role": "user", "content": conversation}],
-        )
-        raw_text = _extract_claude_text(response)
-    else:
-        from google.genai import types
-
-        client, model = _get_gemini_client_and_model()
-        response = client.models.generate_content(
-            model=model,
-            contents=conversation,
-            config=types.GenerateContentConfig(
-                system_instruction=REWRITE_INSTRUCTION,
-                temperature=0.0,
-            ),
-        )
-        raw_text = response.text or ""
+    raw_text = _generate_instruction_text(
+        system_instruction=REWRITE_INSTRUCTION,
+        prompt=conversation,
+        max_tokens=256,
+    )
 
     raw_lines = raw_text.splitlines()
     parsed: list[str] = []
@@ -135,12 +214,10 @@ def rewrite_queries(
         if candidate:
             parsed.append(candidate)
 
-    ordered: list[str] = []
-    for candidate in [question, *parsed]:
-        if candidate not in ordered:
-            ordered.append(candidate)
-
-    return ordered[:max_queries]
+    planned = _dedupe_queries([question, *parsed], max_queries)
+    if planned:
+        return planned
+    return _dedupe_queries([question, *exploratory_queries(question, max_queries=max_queries)], max_queries)
 
 
 def rewrite_query(history: list[dict] | None, question: str) -> str:
@@ -149,56 +226,136 @@ def rewrite_query(history: list[dict] | None, question: str) -> str:
     return queries[0] if queries else question
 
 
-def refine_queries(question: str, evidence: str, max_queries: int = 3) -> list[str]:
-    """Evaluate retrieval evidence and suggest follow-up lexical queries if needed."""
+def assess_relevance_and_plan_queries(
+    question: str,
+    evidence: str,
+    attempted_queries: list[str] | None = None,
+    max_queries: int = 3,
+) -> tuple[bool, list[str]]:
+    """Judge evidence relevance and return retry queries when needed."""
+    attempted_queries = attempted_queries or []
     prompt = (
         f"Question: {question}\n\n"
+        f"Previously attempted queries:\n{chr(10).join(attempted_queries) or '[none]'}\n\n"
         "Current retrieved email evidence:\n"
         f"{evidence or '[no evidence retrieved]'}"
     )
 
-    provider = _get_provider()
-    if provider == "claude":
-        client, model = _get_claude_client_and_model()
-        response = client.messages.create(
-            model=model,
-            system=REFINE_INSTRUCTION,
-            max_tokens=256,
-            temperature=0.0,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        text = _extract_claude_text(response)
-    else:
-        from google.genai import types
-
-        client, model = _get_gemini_client_and_model()
-        response = client.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=REFINE_INSTRUCTION,
-                temperature=0.0,
-            ),
-        )
-        text = (response.text or "").strip()
+    text = _generate_instruction_text(
+        system_instruction=RELEVANCE_INSTRUCTION,
+        prompt=prompt,
+        max_tokens=256,
+    ).strip()
 
     if not text:
-        return []
+        return False, []
 
-    if text.upper() == "SUFFICIENT":
-        return []
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return False, []
 
+    head = lines[0].upper()
+    if head == "RELEVANT":
+        return True, []
+
+    candidates = lines[1:] if head == "NOT_RELEVANT" else lines
+
+    attempted = {query.strip() for query in attempted_queries if query.strip()}
     parsed: list[str] = []
-    for line in text.splitlines():
+    for line in candidates:
         candidate = line.strip().lstrip("-*0123456789. ").strip()
         if not candidate:
             continue
-        if candidate.upper() == "SUFFICIENT":
-            return []
-        if candidate not in parsed:
-            parsed.append(candidate)
+        if candidate.upper() in {"RELEVANT", "NOT_RELEVANT"}:
+            continue
+        if candidate in attempted:
+            continue
+        parsed.append(candidate)
 
-    return parsed[:max_queries]
+    return False, _dedupe_queries(parsed, max_queries)
+
+
+def refine_queries(question: str, evidence: str, max_queries: int = 3) -> list[str]:
+    """Backward-compatible helper for call sites expecting only retry queries."""
+    is_relevant, queries = assess_relevance_and_plan_queries(
+        question=question,
+        evidence=evidence,
+        max_queries=max_queries,
+    )
+    if is_relevant:
+        return []
+    return queries
+
+
+def verify_relevant_threads(question: str, hits: list[dict], max_threads: int = 2) -> list[dict]:
+    """Ask the model which candidate threads are relevant to the question."""
+    if not hits:
+        return hits
+
+    thread_to_hits: dict[str, list[dict]] = {}
+    ordered_thread_ids: list[str] = []
+    for hit in hits:
+        thread_id = hit["gmail_thread_id"]
+        if thread_id not in thread_to_hits:
+            thread_to_hits[thread_id] = []
+            ordered_thread_ids.append(thread_id)
+        thread_to_hits[thread_id].append(hit)
+
+    candidate_thread_ids = ordered_thread_ids[:max_threads]
+    if not candidate_thread_ids:
+        return hits
+
+    candidate_blocks: list[str] = []
+    for thread_id in candidate_thread_ids:
+        message_blocks: list[str] = []
+        for message in thread_to_hits[thread_id][:3]:
+            body_preview = (message.get("body_text") or "")[:350]
+            message_blocks.append(
+                "\n".join(
+                    [
+                        f"Subject: {message.get('subject', '')}",
+                        f"Sender: {message.get('sender', '')}",
+                        f"Date: {message.get('sent_at', '')}",
+                        f"Body: {body_preview}",
+                    ]
+                )
+            )
+        candidate_blocks.append(
+            f"Thread ID: {thread_id}\n" + "\n\n".join(message_blocks)
+        )
+
+    prompt = (
+        f"Question: {question}\n\n"
+        "Candidate threads:\n"
+        + "\n\n".join(candidate_blocks)
+    )
+
+    text = _generate_instruction_text(
+        system_instruction=THREAD_VERIFY_INSTRUCTION,
+        prompt=prompt,
+        max_tokens=180,
+    ).strip()
+
+    if not text:
+        return hits
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return hits
+    if lines[0].upper() == "NONE":
+        return hits
+
+    selected_thread_ids = {
+        line
+        for line in lines
+        if line in set(candidate_thread_ids)
+    }
+    if not selected_thread_ids:
+        return hits
+
+    return [hit for hit in hits if hit["gmail_thread_id"] in selected_thread_ids]
+
+    return _dedupe_queries(parsed, max_queries)
 
 
 def generate_answer(
@@ -213,10 +370,6 @@ def generate_answer(
         evidence: formatted evidence bundle from retrieval.
         history: optional conversation history for multi-turn context.
     """
-    user_prompt = (
-        f"Question: {question}\n\n"
-        f"Evidence from the email archive:\n\n{evidence}"
-    )
     provider = _get_provider()
     if provider == "claude":
         client, model = _get_claude_client_and_model()
@@ -225,6 +378,10 @@ def generate_answer(
             for turn in history:
                 role = "user" if turn["role"] == "user" else "assistant"
                 messages.append({"role": role, "content": turn["text"]})
+        user_prompt = (
+            f"Question: {question}\n\n"
+            f"Evidence from the email archive:\n\n{evidence}"
+        )
         messages.append({"role": "user", "content": user_prompt})
         response = client.messages.create(
             model=model,
@@ -248,6 +405,10 @@ def generate_answer(
                 parts=[types.Part(text=turn["text"])],
             ))
 
+    user_prompt = (
+        f"Question: {question}\n\n"
+        f"Evidence from the email archive:\n\n{evidence}"
+    )
     contents.append(types.Content(
         role="user",
         parts=[types.Part(text=user_prompt)],

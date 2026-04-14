@@ -67,15 +67,16 @@ Evidence-inspection command. Shows retrieved email evidence without calling the 
 
 ## Retrieval Policy
 
-Answer generation uses thread-aware evidence expansion tuned for this mailbox:
+Answer generation uses an iterative lexical retrieval loop tuned for natural-language questions:
 
-1. First pass: message-level FTS retrieval (`top_k = 6`)
-2. Select top 2 distinct threads from those hits
-3. Expand to all messages from those threads in chronological order
-4. Deduplicate by `gmail_message_id`
-5. Send final expanded bundle to Gemini
+1. Plan multiple wording variants from the question (entity wording, business wording, subject-line wording, event/date wording)
+2. Run FTS retrieval for that query set
+3. Ask the model for an implicit judgment: `RELEVANT` or `NOT_RELEVANT`
+4. If `NOT_RELEVANT`, generate a new wording set and retry (up to 3 rounds)
+5. Expand to top matching threads and verify the best candidate threads before final answer synthesis
+6. Send only the verified evidence bundle to the answer model
 
-This improves “final decision” and “why” answers by preserving short thread context.
+This keeps retrieval flexible without hardcoded synonym lists and improves robustness when users phrase the same intent differently.
 
 ## Data Model Notes
 

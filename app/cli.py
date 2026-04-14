@@ -11,10 +11,18 @@ from app.db import connect
 from app.parse_mbox import parse
 from app.ingest import ingest_messages, mailbox_summary
 from app.retrieve import search, search_many, format_evidence
-from app.answer import generate_answer, rewrite_queries, refine_queries
+from app.answer import (
+    assess_relevance_and_plan_queries,
+    generate_answer,
+    rewrite_queries,
+    verify_relevant_threads,
+)
 
 DEFAULT_DB_PATH = "data/mailbox.db"
 ENV_FILE_NAME = ".env"
+MAX_RETRIEVAL_ROUNDS = 3
+INITIAL_QUERY_LIMIT = 5
+RETRY_QUERY_LIMIT = 3
 
 
 def _get_provider() -> str:
@@ -98,39 +106,84 @@ def _merge_hits(existing_hits: list[dict], new_hits: list[dict]) -> list[dict]:
     return merged
 
 
+def _merge_queries(*query_groups: list[str], max_queries: int = 6) -> list[str]:
+    merged: list[str] = []
+    for group in query_groups:
+        for query in group:
+            cleaned = query.strip()
+            if not cleaned or cleaned in merged:
+                continue
+            merged.append(cleaned)
+            if len(merged) >= max_queries:
+                return merged
+    return merged
+
+
 def _retrieve_evidence(
     conn,
     question: str,
     history: list[dict] | None = None,
 ) -> tuple[list[dict], str]:
+    attempted_queries: list[str] = []
+    unchanged_rounds = 0
+
     try:
-        retrieval_queries = rewrite_queries(history, question, max_queries=3)
+        pending_queries = rewrite_queries(history, question, max_queries=INITIAL_QUERY_LIMIT)
     except Exception:
-        retrieval_queries = [question]
+        pending_queries = [question]
 
-    refinement_question = retrieval_queries[0] if retrieval_queries else question
-    hits = search_many(conn, retrieval_queries)
-    evidence = format_evidence(hits)
+    pending_queries = _merge_queries(pending_queries, max_queries=INITIAL_QUERY_LIMIT)
+    if not pending_queries:
+        pending_queries = [question]
 
-    for _ in range(2):
-        try:
-            refined_queries = refine_queries(refinement_question, evidence, max_queries=3)
-        except Exception:
+    hits: list[dict] = []
+    evidence = ""
+
+    for _ in range(MAX_RETRIEVAL_ROUNDS):
+        queries_to_run = _merge_queries(
+            [query for query in pending_queries if query not in attempted_queries],
+            max_queries=INITIAL_QUERY_LIMIT,
+        )
+        if not queries_to_run:
             break
 
-        if not refined_queries:
-            break
-
-        new_hits = search_many(conn, refined_queries)
-        if not new_hits:
-            break
-
+        attempted_queries.extend(queries_to_run)
+        new_hits = search_many(conn, queries_to_run)
         merged_hits = _merge_hits(hits, new_hits)
         if len(merged_hits) == len(hits):
-            break
+            unchanged_rounds += 1
+        else:
+            unchanged_rounds = 0
 
         hits = merged_hits
         evidence = format_evidence(hits)
+
+        try:
+            is_relevant, refined_queries = assess_relevance_and_plan_queries(
+                question=question,
+                evidence=evidence,
+                attempted_queries=attempted_queries,
+                max_queries=RETRY_QUERY_LIMIT,
+            )
+        except Exception:
+            break
+
+        if is_relevant:
+            break
+
+        pending_queries = _merge_queries(refined_queries, max_queries=RETRY_QUERY_LIMIT)
+        if not pending_queries:
+            break
+
+        if unchanged_rounds >= 2:
+            break
+
+    if hits:
+        try:
+            hits = verify_relevant_threads(question, hits, max_threads=2)
+            evidence = format_evidence(hits)
+        except Exception:
+            evidence = format_evidence(hits)
 
     return hits, evidence
 
