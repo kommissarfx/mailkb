@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -13,6 +14,48 @@ from app.retrieve import search, search_many, format_evidence
 from app.answer import generate_answer, rewrite_queries
 
 DEFAULT_DB_PATH = "data/mailbox.db"
+ENV_FILE_NAME = ".env"
+
+
+def _find_misnamed_env_files() -> list[str]:
+    cwd = Path.cwd()
+    candidates = []
+    for path in cwd.iterdir():
+        if not path.is_file():
+            continue
+        name = path.name
+        if name == ENV_FILE_NAME:
+            continue
+        if "env" in name.lower() and (name.startswith(".") or name.endswith(".env")):
+            candidates.append(name)
+    return sorted(candidates)
+
+
+def _require_api_key() -> None:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if api_key:
+        return
+
+    env_path = Path.cwd() / ENV_FILE_NAME
+    print("Error: GEMINI_API_KEY is not configured.", file=sys.stderr)
+    print(f"Expected file: {env_path}", file=sys.stderr)
+    print("Add this line to the file:", file=sys.stderr)
+    print("  GEMINI_API_KEY=your-api-key", file=sys.stderr)
+    print("Get key: https://aistudio.google.com/apikey", file=sys.stderr)
+
+    misnamed = _find_misnamed_env_files()
+    if misnamed:
+        print("\nPossible wrong env filename(s) found:", file=sys.stderr)
+        for name in misnamed:
+            print(f"  - {name}", file=sys.stderr)
+        print(f"Rename the correct one to '{ENV_FILE_NAME}'.", file=sys.stderr)
+
+    sys.exit(1)
+
+
+def _is_invalid_api_key_error(error: Exception) -> bool:
+    text = str(error).lower()
+    return "api key not valid" in text or "invalid api key" in text
 
 
 def cmd_ingest(args):
@@ -48,6 +91,8 @@ def cmd_ask(args):
         )
         sys.exit(1)
 
+    _require_api_key()
+
     try:
         retrieval_queries = rewrite_queries([], args.question, max_queries=3)
         print(f"Using retrieval queries: {', '.join(retrieval_queries)}")
@@ -69,7 +114,12 @@ def cmd_ask(args):
     try:
         answer = generate_answer(args.question, evidence)
     except Exception as e:
-        print(f"Error calling Gemini API: {e}", file=sys.stderr)
+        if _is_invalid_api_key_error(e):
+            print("Error: GEMINI_API_KEY is invalid.", file=sys.stderr)
+            print(f"Update {Path.cwd() / ENV_FILE_NAME} with a valid key.", file=sys.stderr)
+            print("Get key: https://aistudio.google.com/apikey", file=sys.stderr)
+        else:
+            print(f"Error calling Gemini API: {e}", file=sys.stderr)
         print("\nRetrieved sources (answer generation failed):\n")
         print(evidence)
         sys.exit(1)
@@ -93,6 +143,8 @@ def cmd_chat(args):
             file=sys.stderr,
         )
         sys.exit(1)
+
+    _require_api_key()
 
     conn = connect(DEFAULT_DB_PATH)
     history: list[dict] = []  # {"role": "user"|"assistant", "text": str}
@@ -131,7 +183,12 @@ def cmd_chat(args):
         try:
             answer = generate_answer(question, evidence, history=history)
         except Exception as e:
-            print(f"Error calling Gemini API: {e}\n", file=sys.stderr)
+            if _is_invalid_api_key_error(e):
+                print("Error: GEMINI_API_KEY is invalid.", file=sys.stderr)
+                print(f"Update {Path.cwd() / ENV_FILE_NAME} with a valid key.", file=sys.stderr)
+                print("Get key: https://aistudio.google.com/apikey\n", file=sys.stderr)
+            else:
+                print(f"Error calling Gemini API: {e}\n", file=sys.stderr)
             continue
 
         if not answer or not answer.strip():
@@ -171,7 +228,7 @@ def cmd_search(args):
 
 
 def main():
-    load_dotenv()
+    load_dotenv(dotenv_path=ENV_FILE_NAME)
 
     parser = argparse.ArgumentParser(
         prog="mailkb",

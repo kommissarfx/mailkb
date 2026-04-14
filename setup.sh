@@ -26,10 +26,16 @@ pip install --quiet -e .
 if [ ! -f .env ]; then
     cp .env.example .env
     echo ""
-    echo "Created .env — open it and add your GEMINI_API_KEY:"
+    echo "Created $(pwd)/.env — open it and add your GEMINI_API_KEY:"
     echo "  https://aistudio.google.com/apikey"
 else
-    echo ".env already exists, skipping."
+    echo "Using existing $(pwd)/.env"
+fi
+
+if [ -f .envnano.env ] || [ -f .env.txt ]; then
+    echo ""
+    echo "Warning: possible wrong env filename detected (.envnano.env or .env.txt)."
+    echo "Only $(pwd)/.env is loaded by mailkb."
 fi
 
 # 5. Ingest the mailbox (no API key needed for this step)

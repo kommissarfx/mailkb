@@ -11,7 +11,7 @@ cd mailkb
 bash setup.sh
 
 # 2) Add your API key to .env
-# Edit .env and set GEMINI_API_KEY from https://aistudio.google.com/apikey
+# Edit ./.env (project root) and set GEMINI_API_KEY from https://aistudio.google.com/apikey
 
 # 3) Activate the environment and ask questions
 source .venv/bin/activate
