@@ -16,19 +16,6 @@ _STOPWORDS = {
     "when", "where", "which", "who", "why", "with",
 }
 
-_SYNONYM_EXPANSIONS = {
-    # Departure/offboarding wording often varies across questions vs email text.
-    "left": {"leave", "leaving", "offboarding", "offboard", "departure", "departed", "resigned"},
-    "leave": {"left", "leaving", "offboarding", "offboard", "departure", "departed", "resigned"},
-    "leaving": {"leave", "left", "offboarding", "offboard", "departure", "departed", "resigned"},
-    "departed": {"depart", "departure", "left", "leave", "leaving", "offboarding", "offboard"},
-    "departure": {"departed", "depart", "left", "leave", "leaving", "offboarding", "offboard"},
-    "offboarding": {"offboard", "left", "leave", "leaving", "departure", "departed", "resigned"},
-    "offboard": {"offboarding", "left", "leave", "leaving", "departure", "departed", "resigned"},
-    "resigned": {"resign", "left", "leave", "leaving", "offboarding", "offboard", "departure"},
-}
-
-
 def _normalise_and_expand_tokens(question: str) -> list[str]:
     cleaned = _FTS_SPECIAL.sub(" ", question).lower()
     base_tokens = []
@@ -47,10 +34,6 @@ def _normalise_and_expand_tokens(question: str) -> list[str]:
             expanded.add(token[:-3])
         elif token.endswith("ed") and len(token) > 4:
             expanded.add(token[:-2])
-
-        synonyms = _SYNONYM_EXPANSIONS.get(token)
-        if synonyms:
-            expanded.update(synonyms)
 
     return sorted(expanded)
 
