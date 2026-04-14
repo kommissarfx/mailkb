@@ -1,0 +1,2 @@
+[console_scripts]
+mailkb = app.cli:main

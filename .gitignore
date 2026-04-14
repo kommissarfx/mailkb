@@ -1,0 +1,8 @@
+.env
+data/mailbox.db
+data/mailbox.db-shm
+data/mailbox.db-wal
+__pycache__/
+*.pyc
+.DS_Store
+Takeout/
