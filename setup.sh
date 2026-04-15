@@ -65,6 +65,11 @@ upsert_env_var() {
     mv "$tmp_file" .env
 }
 
+get_env_var() {
+    local key="$1"
+    grep -E "^${key}=" .env | head -n 1 | cut -d '=' -f 2-
+}
+
 # 3. Create .env from example if it doesn't exist
 if [ ! -f .env ]; then
     cp .env.example .env
@@ -80,47 +85,97 @@ if [ -f .envnano.env ] || [ -f .env.txt ]; then
     echo "Only $(pwd)/.env is loaded by mailkb."
 fi
 
-echo ""
-echo "Select model provider:"
-echo "  1) Claude (Anthropic)"
-echo "  2) Gemini (Google)"
-read -r -p "Choose provider [1/2] (default 1): " provider_choice
+existing_provider="$(get_env_var "LLM_PROVIDER")"
+existing_anthropic_key="$(get_env_var "ANTHROPIC_API_KEY")"
+existing_gemini_key="$(get_env_var "GEMINI_API_KEY")"
 
-if [ "$provider_choice" = "2" ]; then
-    provider="gemini"
-    key_name="GEMINI_API_KEY"
-    model_name="GEMINI_MODEL"
-    default_model="gemini-2.5-flash"
-    key_url="https://aistudio.google.com/apikey"
-else
+provider=""
+key_name=""
+model_name=""
+default_model=""
+key_url=""
+skip_provider_prompt="false"
+
+if [ "$existing_provider" = "claude" ] && [ -n "$existing_anthropic_key" ]; then
     provider="claude"
     key_name="ANTHROPIC_API_KEY"
     model_name="ANTHROPIC_MODEL"
     default_model="claude-haiku-4-5"
     key_url="https://console.anthropic.com/settings/keys"
+    skip_provider_prompt="true"
+elif [ "$existing_provider" = "gemini" ] && [ -n "$existing_gemini_key" ]; then
+    provider="gemini"
+    key_name="GEMINI_API_KEY"
+    model_name="GEMINI_MODEL"
+    default_model="gemini-2.5-flash"
+    key_url="https://aistudio.google.com/apikey"
+    skip_provider_prompt="true"
+elif [ -z "$existing_provider" ] && [ -n "$existing_anthropic_key" ] && [ -z "$existing_gemini_key" ]; then
+    provider="claude"
+    key_name="ANTHROPIC_API_KEY"
+    model_name="ANTHROPIC_MODEL"
+    default_model="claude-haiku-4-5"
+    key_url="https://console.anthropic.com/settings/keys"
+    skip_provider_prompt="true"
+elif [ -z "$existing_provider" ] && [ -n "$existing_gemini_key" ] && [ -z "$existing_anthropic_key" ]; then
+    provider="gemini"
+    key_name="GEMINI_API_KEY"
+    model_name="GEMINI_MODEL"
+    default_model="gemini-2.5-flash"
+    key_url="https://aistudio.google.com/apikey"
+    skip_provider_prompt="true"
+fi
+
+if [ "$skip_provider_prompt" = "true" ]; then
+    echo ""
+    echo "Keeping existing provider from .env: $provider"
+else
+    echo ""
+    echo "Select model provider:"
+    echo "  1) Claude (Anthropic)"
+    echo "  2) Gemini (Google)"
+    read -r -p "Choose provider [1/2] (default 1): " provider_choice
+
+    if [ "$provider_choice" = "2" ]; then
+        provider="gemini"
+        key_name="GEMINI_API_KEY"
+        model_name="GEMINI_MODEL"
+        default_model="gemini-2.5-flash"
+        key_url="https://aistudio.google.com/apikey"
+    else
+        provider="claude"
+        key_name="ANTHROPIC_API_KEY"
+        model_name="ANTHROPIC_MODEL"
+        default_model="claude-haiku-4-5"
+        key_url="https://console.anthropic.com/settings/keys"
+    fi
 fi
 
 upsert_env_var "LLM_PROVIDER" "$provider"
 upsert_env_var "$model_name" "$default_model"
 
-existing_key="$(grep -E "^${key_name}=" .env | head -n 1 | cut -d '=' -f 2-)"
+existing_key="$(get_env_var "$key_name")"
 
-echo ""
-if [ -n "$existing_key" ]; then
-    read -r -s -p "${key_name} already exists. Enter new key or press Enter to keep current: " provider_key
-    echo ""
-else
-    read -r -s -p "Enter ${key_name}: " provider_key
-    echo ""
-fi
-
-if [ -n "$provider_key" ]; then
-    upsert_env_var "$key_name" "$provider_key"
-    echo "Saved ${key_name} in .env"
-elif [ -n "$existing_key" ]; then
+if [ "$skip_provider_prompt" = "true" ] && [ -n "$existing_key" ]; then
     echo "Keeping existing ${key_name}"
 else
-    echo "No ${key_name} provided. You can add it later in .env"
+    echo ""
+    if [ -n "$existing_key" ]; then
+        read -r -s -p "${key_name} already exists. Enter new key or press Enter to keep current: " provider_key
+        echo ""
+    else
+        read -r -s -p "Enter ${key_name}: " provider_key
+        echo ""
+    fi
+
+    if [ -n "$provider_key" ]; then
+        upsert_env_var "$key_name" "$provider_key"
+        echo "Saved ${key_name} in .env"
+    elif [ -n "$existing_key" ]; then
+        echo "Keeping existing ${key_name}"
+    else
+        echo "No ${key_name} provided. You can add it later in .env"
+    fi
 fi
 
 echo "Key source: $key_url"
