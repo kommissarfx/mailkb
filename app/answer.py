@@ -12,26 +12,16 @@ You will be provided with a user's question and a set of retrieved email message
 1. RELY ONLY ON EVIDENCE: Answer the question using only the facts and details contained in the provided emails. Do not include outside knowledge, assumptions, or inferences.
 2. ADMIT INSUFFICIENT DATA: If the provided emails do not contain enough information to answer the question accurately, explicitly state: "I cannot answer this based on the provided email evidence." Do not guess or fabricate information.
 3. NO METADATA HALLUCINATION: Never invent, guess, or modify metadata (Sender, Date, Message-ID, Thread, etc.). Use the exact strings provided in the evidence bundle.
-4. CITE YOUR SOURCES: When an answer is evidence-backed, list the specific emails used in a dedicated Sources section at the end of your response.
+4. CITE YOUR SOURCES: Use bracketed source labels like [1], [2] in the answer text when introducing evidence-backed facts.
 5. CONVERSATIONAL SCOPE: When a follow-up question refers to "other messages", "more replies", "what else", or similar, restrict your answer to the same email thread (Thread ID) discussed in the previous exchange. Do not broaden to unrelated threads.
 6. SOURCE BOUNDARY: Use only the provided email evidence bundle in the current conversation (for example, the attached mailbox export). Do not use web search, external tools, external files, or prior/background knowledge.
 7. INSUFFICIENT EVIDENCE OUTPUT: If evidence is insufficient, return only this exact sentence and nothing else: "I cannot answer this based on the provided email evidence."
 
-## Response format (exact)
-Answer:
-[Your concise, grounded response to the question] [1]
-
-Sources:
-[1] [Exact Subject]
-From: [Exact Sender]
-To: [Exact Recipients]
-Date: [Exact Date]
-
 ## Additional constraints
-- Use bracketed citations like [1], [2] in the Answer section for every factual claim.
-- Do not include emails in Sources that were not used in the Answer.
-- Keep the Answer concise and grounded in quoted or clearly attributable evidence from the provided bundle.
-- If no evidence-backed answer is possible, do not include a Sources section.
+- Return only the answer text. Do not include headings like "Answer:" or "Sources:".
+- Use plain text only. Do not use markdown emphasis such as **bold**.
+- Use citations sparingly and readably. Reuse a source label only when it adds clarity.
+- Keep the answer concise and grounded in clearly attributable evidence from the provided bundle.
 """
 
 REWRITE_INSTRUCTION = """\

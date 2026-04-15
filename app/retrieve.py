@@ -3,6 +3,8 @@
 import re
 import sqlite3
 
+from app.rendering import format_display_datetime
+
 INITIAL_TOP_K = 6
 MAX_DISTINCT_THREADS = 2
 
@@ -161,13 +163,13 @@ def format_evidence(hits: list[dict]) -> str:
     parts = []
     for i, h in enumerate(hits, 1):
         parts.append(
-            f"--- Evidence {i} ---\n"
+            f"Source [{i}]\n"
             f"Subject: {h['subject']}\n"
-            f"Sender: {h['sender']}\n"
+            f"From: {h['sender']}\n"
             f"To: {h['recipients']}\n"
-            f"Date: {h['sent_at']}\n"
+            f"Date: {format_display_datetime(h['sent_at'])}\n"
             f"Message-ID: {h['gmail_message_id']}\n"
             f"Thread: {h['gmail_thread_id']}\n"
-            f"\n{h['body_text']}\n"
+            f"Body:\n{h['body_text']}\n"
         )
     return "\n".join(parts)

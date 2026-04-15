@@ -22,6 +22,27 @@ source .venv/bin/activate
 pip install --quiet --upgrade pip setuptools wheel
 pip install --quiet -e .
 
+install_launcher() {
+    local launcher_dir="$HOME/.local/bin"
+    local launcher_path="$launcher_dir/mailkb"
+    mkdir -p "$launcher_dir"
+    cat > "$launcher_path" <<EOF
+#!/usr/bin/env bash
+exec "$(pwd)/.venv/bin/mailkb" "\$@"
+EOF
+    chmod +x "$launcher_path"
+    echo "Installed launcher: $launcher_path"
+
+    case ":$PATH:" in
+        *":$launcher_dir:"*) ;;
+        *)
+            echo ""
+            echo "Add this line to ~/.zshrc so 'mailkb' works in every new terminal:"
+            echo "  export PATH=\"$launcher_dir:\$PATH\""
+            ;;
+    esac
+}
+
 upsert_env_var() {
     local key="$1"
     local value="$2"
@@ -115,10 +136,14 @@ else
 fi
 
 echo ""
+install_launcher
+
+echo ""
 echo "Setup complete."
 echo ""
-echo "Each time you open a new terminal, activate the environment first:"
-echo "  source .venv/bin/activate"
+echo "You can now open a new terminal and run:"
+echo "  mailkb"
 echo ""
-echo "Then ask questions:"
+echo "Other commands:"
 echo "  mailkb ask \"What CRM did the team choose?\""
+echo "  mailkb search \"ssl certificate\""

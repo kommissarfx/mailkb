@@ -13,16 +13,37 @@ bash setup.sh
 # 2) During setup, choose provider (Claude/Gemini) and paste the matching API key when prompted
 # setup.sh writes values directly to .env for you
 
-# 3) Activate the environment and ask questions
-source .venv/bin/activate
-mailkb ask "What CRM did the team choose?"
+# 3) Open a new terminal and launch the app
+mailkb
 ```
+
+After setup, `mailkb` should work without manually activating `.venv`. If your terminal cannot find `mailkb`, `setup.sh` prints the exact `PATH` line to add to `~/.zshrc`.
 
 ## Public Commands
 
 The CLI is intentionally minimal and tuned for this assignment mailbox.
 
-### 1) `ingest`
+### 1) `mailkb`
+
+```bash
+mailkb
+```
+
+Opens the interactive app with a simple menu:
+
+- Ask a question
+- Help
+- Exit
+
+After each answer, the app lets you:
+
+- Ask a new question
+- Show full source letters
+- Return to menu
+- Help
+- Exit
+
+### 2) `ingest`
 
 ```bash
 mailkb ingest "<path-to-mbox>"
@@ -40,21 +61,13 @@ Skipped duplicates: 0
 Skipped parser artifacts: 2
 ```
 
-### 2) `ask`
+### 3) `ask`
 
 ```bash
 mailkb ask "<question>"
 ```
 
-Main assignment command: retrieves evidence from the mailbox and generates a grounded answer with citations.
-
-### 3) `chat`
-
-```bash
-mailkb chat
-```
-
-Interactive follow-up mode. The assistant keeps conversation history, rewrites follow-up turns into standalone retrieval queries, and answers with grounded sources.
+Non-interactive single-question mode. Useful for quick checks or screenshots.
 
 ### 4) `search`
 
@@ -89,9 +102,10 @@ These fields support cleaner citations and stronger thread-relationship context 
 ## Design Choices (short)
 
 - **SQLite + FTS5**: best fit for a small mailbox corpus; no external infrastructure.
-- **CLI over web UI**: keeps focus on retrieval quality and reviewer setup speed.
+- **Interactive CLI over web UI**: keeps focus on retrieval quality while making the app easier to launch and use live.
 - **Model provider**: supports Gemini and Claude; default `.env.example` is set to Claude Haiku 4.5.
 - **Parser artifact handling**: skips malformed `.mbox` records caused by stray `From ` boundaries.
+- **Local source rendering**: the app renders compact source cards itself, formats dates as `YYYY-MM-DD HH:MM`, and reveals full letters only on demand.
 
 ## Environment Variables
 

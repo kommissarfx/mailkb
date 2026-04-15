@@ -6,10 +6,21 @@ import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
+from prompt_toolkit import prompt
+from prompt_toolkit.history import InMemoryHistory
+from prompt_toolkit.shortcuts import radiolist_dialog
+from rich.console import Console
 
 from app.db import connect
 from app.parse_mbox import parse
 from app.ingest import ingest_messages, mailbox_summary
+from app.rendering import (
+    clean_answer_text,
+    dedupe_inline_citations,
+    ensure_at_least_one_citation,
+    renumber_citations,
+    render_sources,
+)
 from app.retrieve import search, search_many, format_evidence
 from app.answer import (
     assess_relevance_and_plan_queries,
@@ -18,11 +29,14 @@ from app.answer import (
     verify_relevant_threads,
 )
 
-DEFAULT_DB_PATH = "data/mailbox.db"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DB_PATH = str(PROJECT_ROOT / "data" / "mailbox.db")
 ENV_FILE_NAME = ".env"
+ENV_FILE_PATH = PROJECT_ROOT / ENV_FILE_NAME
 MAX_RETRIEVAL_ROUNDS = 3
 INITIAL_QUERY_LIMIT = 5
 RETRY_QUERY_LIMIT = 3
+console = Console()
 
 
 def _get_provider() -> str:
@@ -30,9 +44,8 @@ def _get_provider() -> str:
 
 
 def _find_misnamed_env_files() -> list[str]:
-    cwd = Path.cwd()
     candidates = []
-    for path in cwd.iterdir():
+    for path in PROJECT_ROOT.iterdir():
         if not path.is_file():
             continue
         name = path.name
@@ -57,9 +70,8 @@ def _require_api_key() -> None:
     if api_key:
         return
 
-    env_path = Path.cwd() / ENV_FILE_NAME
     print(f"Error: {api_key_name} is not configured.", file=sys.stderr)
-    print(f"Expected file: {env_path}", file=sys.stderr)
+    print(f"Expected file: {ENV_FILE_PATH}", file=sys.stderr)
     print("Add this line to the file:", file=sys.stderr)
     print(f"  {api_key_name}=your-api-key", file=sys.stderr)
     print(f"Get key: {setup_hint}", file=sys.stderr)
@@ -210,6 +222,178 @@ def cmd_ingest(args):
     print(f"Skipped parser artifacts: {parser_stats['parser_artifacts']}")
 
 
+def _show_help() -> None:
+    console.print()
+    console.print("mailkb commands")
+    console.print("  mailkb          Open the interactive app")
+    console.print('  mailkb ask "question"')
+    console.print('  mailkb search "query"')
+    console.print('  mailkb ingest "<path-to-mbox>"')
+    console.print()
+    console.print("Inside the app")
+    console.print("  Ask a question")
+    console.print("  Review cited source letters after an answer")
+    console.print("  Return to the main menu or exit")
+    console.print()
+
+
+def _menu(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
+    return radiolist_dialog(
+        title=title,
+        text=text,
+        values=options,
+    ).run()
+
+
+def _prompt_for_question(history: InMemoryHistory) -> str | None:
+    try:
+        question = prompt("Question: ", history=history).strip()
+    except (EOFError, KeyboardInterrupt):
+        console.print("\nGoodbye.")
+        return None
+    return question
+
+
+def _render_answer_output(answer_text: str, hits: list[dict]) -> tuple[str, list[int]]:
+    cleaned = clean_answer_text(answer_text)
+    cleaned = dedupe_inline_citations(cleaned)
+    cleaned, source_numbers = ensure_at_least_one_citation(cleaned, len(hits))
+    cleaned, source_numbers = renumber_citations(cleaned, source_numbers)
+
+    parts = [
+        "Answer",
+        cleaned,
+    ]
+    compact_sources = render_sources(hits, source_numbers, full_letters=False)
+    if compact_sources:
+        parts.extend(["", "Sources", compact_sources])
+    return "\n".join(parts).strip(), source_numbers
+
+
+def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] | None:
+    hits, evidence = _retrieve_evidence(conn, question)
+    if not hits:
+        console.print("\nNo relevant messages found.\n")
+        return None
+
+    try:
+        answer = generate_answer(question, evidence)
+    except Exception as e:
+        if _is_invalid_api_key_error(e):
+            api_key_name, setup_hint = _get_provider_error_details()
+            print(f"Error: {api_key_name} is invalid.", file=sys.stderr)
+            print(f"Update {ENV_FILE_PATH} with a valid key.", file=sys.stderr)
+            print(f"Get key: {setup_hint}", file=sys.stderr)
+        else:
+            print("Error calling Gemini API.", file=sys.stderr)
+            print(f"Details: {e}", file=sys.stderr)
+            print("\nRetrieved sources (answer generation failed):\n")
+            print(evidence)
+        return None
+
+    if not answer or not answer.strip():
+        console.print("The model returned an empty answer.\n")
+        console.print("Retrieved sources:\n")
+        console.print(evidence)
+        return None
+
+    rendered_output, source_numbers = _render_answer_output(answer, hits)
+    console.print()
+    console.print(rendered_output)
+    console.print()
+    return hits, rendered_output, source_numbers
+
+
+def _run_question_flow(conn) -> None:
+    question_history = InMemoryHistory()
+
+    while True:
+        question = _prompt_for_question(question_history)
+        if question is None:
+            return
+        if not question:
+            continue
+
+        result = _answer_question(conn, question)
+        if result is None:
+            continue
+        hits, _, source_numbers = result
+
+        while True:
+            action = _menu(
+                "Next step",
+                "Choose what to do next:",
+                [
+                    ("ask", "Ask new question"),
+                    ("letters", "Show full source letters"),
+                    ("menu", "Return to menu"),
+                    ("help", "Help"),
+                    ("exit", "Exit"),
+                ],
+            )
+
+            if action in (None, "exit"):
+                console.print("Goodbye.")
+                raise SystemExit(0)
+            if action == "ask":
+                break
+            if action == "letters":
+                full_letters = render_sources(hits, source_numbers, full_letters=True)
+                if full_letters:
+                    console.print()
+                    console.print("Full source letters")
+                    console.print(full_letters)
+                    console.print()
+                continue
+            if action == "help":
+                _show_help()
+                continue
+            if action == "menu":
+                return
+
+
+def _interactive_app() -> None:
+    if not os.path.isfile(DEFAULT_DB_PATH):
+        print(
+            f"Error: database not found at {DEFAULT_DB_PATH}\n"
+            "Run ingest first:\n"
+            '  mailkb ingest "<path-to-mbox>"',
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    _require_api_key()
+    conn = connect(DEFAULT_DB_PATH)
+
+    console.print()
+    console.print("mailkb")
+    console.print("A local Gmail knowledge base for the assignment mailbox.")
+    console.print()
+
+    try:
+        while True:
+            action = _menu(
+                "mailkb",
+                "Choose an action:",
+                [
+                    ("ask", "Ask a question"),
+                    ("help", "Help"),
+                    ("exit", "Exit"),
+                ],
+            )
+
+            if action in (None, "exit"):
+                console.print("Goodbye.")
+                return
+            if action == "help":
+                _show_help()
+                continue
+            if action == "ask":
+                _run_question_flow(conn)
+    finally:
+        conn.close()
+
+
 def cmd_ask(args):
     """Answer a question using the ingested email archive."""
     if not os.path.isfile(DEFAULT_DB_PATH):
@@ -224,98 +408,13 @@ def cmd_ask(args):
     _require_api_key()
 
     conn = connect(DEFAULT_DB_PATH)
-    hits, evidence = _retrieve_evidence(conn, args.question)
-    conn.close()
-
-    if not hits:
-        print("No relevant messages found for your question.")
-        sys.exit(0)
-
     try:
-        answer = generate_answer(args.question, evidence)
-    except Exception as e:
-        if _is_invalid_api_key_error(e):
-            api_key_name, setup_hint = _get_provider_error_details()
-            print(f"Error: {api_key_name} is invalid.", file=sys.stderr)
-            print(f"Update {Path.cwd() / ENV_FILE_NAME} with a valid key.", file=sys.stderr)
-            print(f"Get key: {setup_hint}", file=sys.stderr)
-        else:
-            print("Error calling Gemini API.", file=sys.stderr)
-            print(f"Details: {e}", file=sys.stderr)
-            print("\nRetrieved sources (answer generation failed):\n")
-            print(evidence)
+        result = _answer_question(conn, args.question)
+    finally:
+        conn.close()
+
+    if result is None:
         sys.exit(1)
-
-    if not answer or not answer.strip():
-        print("The model returned an empty answer.\n")
-        print("Retrieved sources:\n")
-        print(evidence)
-        sys.exit(0)
-
-    print(answer)
-
-
-def cmd_chat(args):
-    """Interactive multi-turn Q&A session with conversation memory."""
-    if not os.path.isfile(DEFAULT_DB_PATH):
-        print(
-            f"Error: database not found at {DEFAULT_DB_PATH}\n"
-            "Run ingest first:\n"
-            '  mailkb ingest "<path-to-mbox>"',
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
-    _require_api_key()
-
-    conn = connect(DEFAULT_DB_PATH)
-    history: list[dict] = []  # {"role": "user"|"assistant", "text": str}
-
-    print("Interactive email Q&A (type 'quit' or 'exit' to stop)\n")
-
-    while True:
-        try:
-            question = input("You: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nGoodbye!")
-            break
-
-        if not question:
-            continue
-        if question.lower() in ("quit", "exit", "q"):
-            print("Goodbye!")
-            break
-
-        hits, evidence = _retrieve_evidence(conn, question, history=history)
-
-        if not hits:
-            print("\nNo relevant messages found.\n")
-            continue
-
-        try:
-            answer = generate_answer(question, evidence, history=history)
-        except Exception as e:
-            if _is_invalid_api_key_error(e):
-                api_key_name, setup_hint = _get_provider_error_details()
-                print(f"Error: {api_key_name} is invalid.", file=sys.stderr)
-                print(f"Update {Path.cwd() / ENV_FILE_NAME} with a valid key.", file=sys.stderr)
-                print(f"Get key: {setup_hint}\n", file=sys.stderr)
-                break
-            else:
-                print(f"Error calling Gemini API: {e}\n", file=sys.stderr)
-            continue
-
-        if not answer or not answer.strip():
-            print("The model returned an empty answer.\n")
-            continue
-
-        print(f"Assistant: {answer}\n")
-
-        # Append this exchange to history for future turns
-        history.append({"role": "user", "text": question})
-        history.append({"role": "assistant", "text": answer})
-
-    conn.close()
 
 
 def cmd_search(args):
@@ -342,13 +441,13 @@ def cmd_search(args):
 
 
 def main():
-    load_dotenv(dotenv_path=ENV_FILE_NAME)
+    load_dotenv(dotenv_path=ENV_FILE_PATH)
 
     parser = argparse.ArgumentParser(
         prog="mailkb",
         description="Gmail .mbox AI Q&A Knowledge Base",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")
 
     # --- ingest ---
     p_ingest = sub.add_parser("ingest", help="Parse and load an .mbox file")
@@ -358,21 +457,18 @@ def main():
     p_ask = sub.add_parser("ask", help="Ask a single question about the email archive")
     p_ask.add_argument("question", help="Natural-language question")
 
-    # --- chat ---
-    p_chat = sub.add_parser("chat", help="Interactive multi-turn Q&A session")
-
     # --- search ---
     p_search = sub.add_parser("search", help="Inspect retrieved evidence without LLM generation")
     p_search.add_argument("query", help="Search query")
 
     args = parser.parse_args()
 
-    if args.command == "ingest":
+    if not args.command:
+        _interactive_app()
+    elif args.command == "ingest":
         cmd_ingest(args)
     elif args.command == "ask":
         cmd_ask(args)
-    elif args.command == "chat":
-        cmd_chat(args)
     elif args.command == "search":
         cmd_search(args)
 
