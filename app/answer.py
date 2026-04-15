@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import ssl
 import urllib.error
 import urllib.request
 
@@ -153,6 +154,15 @@ def _get_llmapi_key_and_model() -> tuple[str, str]:
     return api_key, model
 
 
+def _llmapi_ssl_context() -> ssl.SSLContext:
+    """Use a bundled CA bundle when available instead of Python.org's empty macOS store."""
+    try:
+        import certifi
+    except ImportError:
+        return ssl.create_default_context()
+    return ssl.create_default_context(cafile=certifi.where())
+
+
 def _extract_claude_text(response) -> str:
     parts: list[str] = []
     for block in response.content:
@@ -231,14 +241,24 @@ def _llmapi_chat_completion(
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(
+            request,
+            timeout=60,
+            context=_llmapi_ssl_context(),
+        ) as response:
             raw = response.read()
     except urllib.error.HTTPError as err:
         details = err.read().decode("utf-8", errors="replace").strip()
         message = details or err.reason
         raise RuntimeError(f"LLMAPI request failed ({err.code}): {message}") from err
     except urllib.error.URLError as err:
-        raise RuntimeError(f"LLMAPI connection failed: {err.reason}") from err
+        reason = err.reason
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            raise RuntimeError(
+                "LLMAPI connection failed: SSL certificate verification failed. "
+                "Re-run setup so certifi is installed, or repair the local Python certificates."
+            ) from err
+        raise RuntimeError(f"LLMAPI connection failed: {reason}") from err
 
     try:
         response_json = json.loads(raw.decode("utf-8"))
