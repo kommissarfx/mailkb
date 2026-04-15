@@ -33,6 +33,37 @@ ENV_FILE_PATH = PROJECT_ROOT / ENV_FILE_NAME
 MAX_RETRIEVAL_ROUNDS = 3
 INITIAL_QUERY_LIMIT = 5
 RETRY_QUERY_LIMIT = 3
+USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def _style(text: str, code: str) -> str:
+    if not USE_COLOR:
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _heading(text: str) -> str:
+    return _style(text, "1;36")
+
+
+def _success(text: str) -> str:
+    return _style(text, "1;32")
+
+
+def _warning(text: str) -> str:
+    return _style(text, "1;33")
+
+
+def _error(text: str) -> str:
+    return _style(text, "1;31")
+
+
+def _muted(text: str) -> str:
+    return _style(text, "2")
+
+
+def _accent(text: str) -> str:
+    return _style(text, "1;34")
 
 
 def _get_provider() -> str:
@@ -66,7 +97,7 @@ def _require_api_key() -> None:
     if api_key:
         return
 
-    print(f"Error: {api_key_name} is not configured.", file=sys.stderr)
+    print(_error(f"Error: {api_key_name} is not configured."), file=sys.stderr)
     print(f"Expected file: {ENV_FILE_PATH}", file=sys.stderr)
     print("Add this line to the file:", file=sys.stderr)
     print(f"  {api_key_name}=your-api-key", file=sys.stderr)
@@ -139,7 +170,7 @@ def _set_provider(provider: str) -> None:
     key_name, model_name, default_model = _provider_config(provider)
     _upsert_env_var("LLM_PROVIDER", provider)
     _upsert_env_var(model_name, os.environ.get(model_name, "").strip() or default_model)
-    print(f"Provider set to {provider}.")
+    print(_success(f"Provider set to {provider}."))
     print(f"Expected key: {key_name}")
 
 
@@ -160,7 +191,7 @@ def _enter_new_key_for_current_provider() -> None:
     value = _prompt_for_secret(key_name)
     if value:
         _upsert_env_var(key_name, value)
-        print(f"Saved {key_name} to {ENV_FILE_PATH}")
+        print(_success(f"Saved {key_name} to {ENV_FILE_PATH}"))
 
 
 def _recover_from_api_error() -> str:
@@ -314,13 +345,13 @@ def cmd_ingest(args):
 
 def _show_help() -> None:
     print()
-    print("mailkb commands")
+    print(_heading("mailkb commands"))
     print("  mailkb          Open the interactive app")
     print('  mailkb ask "question"')
     print('  mailkb search "query"')
     print('  mailkb ingest "<path-to-mbox>"')
     print()
-    print("Inside the app")
+    print(_heading("Inside the app"))
     print("  1. Ask a question")
     print("  2. Show full source letters after an answer")
     print("  3. Return to the main menu")
@@ -330,32 +361,34 @@ def _show_help() -> None:
 
 def _choose_option(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
     print()
-    print(title)
-    print(text)
+    print(_heading(title))
+    print(_muted(text))
     for index, (_, label) in enumerate(options, start=1):
-        print(f"  {index}. {label}")
+        print(f"  {_accent(str(index) + '.')} {label}")
 
     while True:
         try:
-            raw = input("Pick a number: ").strip()
+            raw = input(f"{_accent('Pick a number: ')}").strip()
         except (EOFError, KeyboardInterrupt):
             print("\nGoodbye.")
             return None
         if not raw:
-            print("Please enter a number.")
+            print(_warning("Please enter a number."))
             continue
         if not raw.isdigit():
-            print("Please enter a valid number.")
+            print(_warning("Please enter a valid number."))
             continue
         selected = int(raw)
         if 1 <= selected <= len(options):
-            return options[selected - 1][0]
-        print("That option is not available.")
+            selected_key, selected_label = options[selected - 1]
+            print(_success(f"Selected: {selected_label}"))
+            return selected_key
+        print(_warning("That option is not available."))
 
 
 def _prompt_for_question() -> str | None:
     try:
-        question = input("Question: ").strip()
+        question = input(f"{_accent('Question: ')}").strip()
     except (EOFError, KeyboardInterrupt):
         print("\nGoodbye.")
         return None
@@ -381,7 +414,7 @@ def _render_answer_output(answer_text: str, hits: list[dict]) -> tuple[str, list
 def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] | None:
     hits, evidence = _retrieve_evidence(conn, question)
     if not hits:
-        print("\nNo relevant messages found.\n")
+        print(f"\n{_warning('No relevant messages found.')}\n")
         return None
 
     try:
@@ -389,19 +422,19 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] |
     except Exception as e:
         if _is_invalid_api_key_error(e):
             api_key_name, setup_hint = _get_provider_error_details()
-            print(f"\nError: {api_key_name} is invalid.")
+            print(f"\n{_error(f'Error: {api_key_name} is invalid.')}")
             print(f"File: {ENV_FILE_PATH}")
             print(f"Get key: {setup_hint}")
         else:
-            print("\nError calling the model provider.")
+            print(f"\n{_error('Error calling the model provider.')}")
             print(f"Details: {e}")
             print("\nRetrieved sources (answer generation failed):\n")
             print(evidence)
         raise
 
     if not answer or not answer.strip():
-        print("The model returned an empty answer.\n")
-        print("Retrieved sources:\n")
+        print(_warning("The model returned an empty answer.\n"))
+        print(_heading("Retrieved sources:"))
         print(evidence)
         return None
 
@@ -486,8 +519,8 @@ def _interactive_app() -> None:
     conn = connect(DEFAULT_DB_PATH)
 
     print()
-    print("mailkb")
-    print("A local Gmail knowledge base for the assignment mailbox.")
+    print(_heading("mailkb"))
+    print(_muted("A local Gmail knowledge base for the assignment mailbox."))
     print()
 
     try:
