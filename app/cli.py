@@ -18,6 +18,7 @@ from app.parse_mbox import parse
 from app.ingest import ingest_messages, mailbox_summary
 from app.rendering import (
     INSUFFICIENT_EVIDENCE_ANSWER,
+    OUT_OF_SCOPE_ANSWER,
     dedupe_inline_citations,
     ensure_at_least_one_citation,
     normalize_answer_text,
@@ -25,10 +26,17 @@ from app.rendering import (
     render_search_results,
     render_sources,
 )
-from app.retrieve import format_evidence, has_confident_match, search, search_many
+from app.retrieve import (
+    format_evidence,
+    has_confident_match,
+    is_synthesis_question,
+    search,
+    search_many,
+)
 from app.answer import (
     answer_is_supported,
     generate_answer,
+    is_out_of_scope_request,
     rewrite_queries,
 )
 
@@ -37,7 +45,6 @@ DEFAULT_DB_PATH = str(PROJECT_ROOT / "data" / "mailbox.db")
 ENV_FILE_NAME = ".env"
 ENV_FILE_PATH = PROJECT_ROOT / ENV_FILE_NAME
 MAX_RETRIEVAL_ROUNDS = 2
-INITIAL_QUERY_LIMIT = 5
 RETRY_QUERY_LIMIT = 3
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 CAN_USE_INTERACTIVE_MENUS = sys.stdin.isatty() and sys.stdout.isatty()
@@ -392,44 +399,45 @@ def _retrieve_evidence(
     question: str,
     history: list[dict] | None = None,
 ) -> tuple[list[dict], str]:
-    attempted_queries: list[str] = []
-    pending_queries = [question]
+    synthesis = is_synthesis_question(question)
+    queries = [question]
+    hits = search_many(
+        conn,
+        queries,
+        question=question,
+        synthesis=synthesis,
+    )
+    evidence = format_evidence(hits)
 
-    hits: list[dict] = []
-    evidence = ""
+    if hits and (synthesis or has_confident_match(hits)):
+        return hits, evidence
 
-    for round_index in range(MAX_RETRIEVAL_ROUNDS):
-        queries_to_run = _merge_queries(
-            [query for query in pending_queries if query not in attempted_queries],
-            max_queries=INITIAL_QUERY_LIMIT,
+    if MAX_RETRIEVAL_ROUNDS < 2:
+        return hits, evidence
+
+    try:
+        rewrites = rewrite_queries(
+            history,
+            question,
+            max_queries=RETRY_QUERY_LIMIT + 1,
         )
-        if not queries_to_run:
-            break
+    except Exception:
+        rewrites = []
 
-        attempted_queries.extend(queries_to_run)
-        ranking_context = " ".join(_merge_queries([question], attempted_queries, max_queries=INITIAL_QUERY_LIMIT))
-        hits = search_many(conn, attempted_queries, question=ranking_context)
-        evidence = format_evidence(hits)
+    retry_queries = _merge_queries(
+        [query for query in rewrites if query.strip() and query.strip() != question.strip()],
+        max_queries=RETRY_QUERY_LIMIT,
+    )
+    if not retry_queries:
+        return hits, evidence
 
-        if hits and has_confident_match(hits):
-            break
-
-        if round_index > 0:
-            break
-
-        try:
-            rewrites = rewrite_queries(
-                history,
-                question,
-                max_queries=INITIAL_QUERY_LIMIT,
-            )
-        except Exception:
-            rewrites = []
-        pending_queries = _merge_queries(
-            [query for query in rewrites if query.strip() != question.strip()],
-            max_queries=RETRY_QUERY_LIMIT,
-        )
-
+    hits = search_many(
+        conn,
+        [question, *retry_queries],
+        question=question,
+        synthesis=synthesis,
+    )
+    evidence = format_evidence(hits)
     return hits, evidence
 
 
@@ -745,6 +753,9 @@ def _print_full_letters_appendix(hits: list[dict], source_numbers: list[int]) ->
 def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
     print()
     print(_thinking_label("Thinking..."), flush=True)
+
+    if is_out_of_scope_request(question):
+        return [], OUT_OF_SCOPE_ANSWER
 
     hits, evidence = _retrieve_evidence(conn, question)
     if not hits:

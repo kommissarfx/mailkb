@@ -20,6 +20,7 @@ You will be provided with a user's question and a set of retrieved email message
 5. CONVERSATIONAL SCOPE: When a follow-up question refers to "other messages", "more replies", "what else", or similar, restrict your answer to the same email thread (Thread ID) discussed in the previous exchange. Do not broaden to unrelated threads.
 6. SOURCE BOUNDARY: Use only the provided email evidence bundle in the current conversation (for example, the attached mailbox export). Do not use web search, external tools, external files, or prior/background knowledge.
 7. INSUFFICIENT EVIDENCE OUTPUT: If evidence is insufficient, return only this exact sentence and nothing else: "I cannot answer this based on the provided email evidence."
+8. OUT-OF-SCOPE OUTPUT: If the request is outside this email knowledge base, return only this exact sentence and nothing else: "This request is outside the email knowledge base, so I cannot answer it from the provided email evidence."
 
 ## Response format (exact)
 Answer:
@@ -35,7 +36,8 @@ date: [Exact Date]
 ## Additional constraints
 - Use bracketed citations like [1], [2] in the Answer section for every factual claim. Place them logically at the end of the paragraph where the information from the source was used.
 - Do not include emails in Sources that were not used in the Answer.
-- Keep the Answer concise and grounded in quoted or clearly attributable evidence from the provided bundle.
+- Keep the Answer grounded in quoted or clearly attributable evidence from the provided bundle.
+- Prefer a short evidence-based summary over a one-line reply. Usually give 2-4 sentences with the key decision or fact, the most important supporting context, and any important caveat or next step if the emails mention one.
 - If no evidence-backed answer is possible, do not include a Sources section.
 """
 
@@ -74,15 +76,6 @@ Query rules:
 - Do not repeat previous attempted queries
 - No numbering, no bullets, no explanations"""
 
-THREAD_VERIFY_INSTRUCTION = """\
-You are verifying which candidate email threads are relevant to the question.
-
-Output rules:
-- If at least one thread is relevant, output one thread ID per line.
-- If no threads are relevant, output exactly: NONE
-- Output only IDs from the provided candidate list.
-- No explanations."""
-
 ANSWER_SUPPORT_INSTRUCTION = """\
 You are validating whether a drafted answer is directly supported by the provided email evidence.
 
@@ -97,7 +90,23 @@ Output rules:
 - Otherwise output exactly: UNSUPPORTED
 """
 
+REQUEST_SCOPE_INSTRUCTION = """\
+You are classifying whether a user request belongs to a corporate email knowledge base.
+
+Output rules:
+- If the request can reasonably be answered from a company mailbox, output exactly: IN_SCOPE
+- If the request is unrelated to the mailbox and would require outside knowledge or a different task domain, output exactly: OUT_OF_SCOPE
+"""
+
 _QUERY_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_DATEISH_RE = re.compile(
+    r"\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:,\s*\d{4})?\b",
+    re.IGNORECASE,
+)
+_QUARTER_RE = re.compile(r"\bq[1-4]\s+20\d{2}\b", re.IGNORECASE)
+_MONEY_RE = re.compile(r"\$\d[\d,]*(?:\.\d+)?")
+_DOT_IDENTIFIER_RE = re.compile(r"\b[a-z0-9][a-z0-9.-]+\.[a-z]{2,}\b", re.IGNORECASE)
+_ALNUM_PHRASE_RE = re.compile(r"\b[a-z][a-z0-9+-]*\s+\d{1,4}\b", re.IGNORECASE)
 _QUERY_NOISE_WORDS = {
     "a",
     "an",
@@ -132,6 +141,17 @@ def _question_tokens(question: str) -> list[str]:
     return _QUERY_TOKEN_RE.findall(question.lower())
 
 
+def _extract_literal_clues(text: str) -> list[str]:
+    clues: list[str] = []
+    for pattern in (_DATEISH_RE, _QUARTER_RE, _MONEY_RE, _DOT_IDENTIFIER_RE, _ALNUM_PHRASE_RE):
+        for match in pattern.findall(text):
+            clue = match if isinstance(match, str) else " ".join(part for part in match if part)
+            cleaned = " ".join(str(clue).split()).strip()
+            if cleaned and cleaned not in clues:
+                clues.append(cleaned)
+    return clues
+
+
 def exploratory_queries(question: str, max_queries: int = 3) -> list[str]:
     """Produce lightweight lexical probes as a provider-failure fallback."""
     tokens = _question_tokens(question)
@@ -144,8 +164,18 @@ def exploratory_queries(question: str, max_queries: int = 3) -> list[str]:
     probes: list[str] = []
     if content_tokens:
         probes.append(" ".join(content_tokens[:5]))
+    probes.extend(_extract_literal_clues(question)[:2])
 
     return _dedupe_queries(probes, max_queries)
+
+
+def is_out_of_scope_request(question: str) -> bool:
+    text = _generate_instruction_text(
+        system_instruction=REQUEST_SCOPE_INSTRUCTION,
+        prompt=f"Request: {question}",
+        max_tokens=16,
+    ).strip()
+    return text.upper() == "OUT_OF_SCOPE"
 
 def _get_provider() -> str:
     return os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
@@ -430,77 +460,6 @@ def refine_queries(question: str, evidence: str, max_queries: int = 3) -> list[s
     if is_relevant:
         return []
     return queries
-
-
-def verify_relevant_threads(question: str, hits: list[dict], max_threads: int = 2) -> list[dict]:
-    """Ask the model which candidate threads are relevant to the question."""
-    if not hits:
-        return hits
-
-    thread_to_hits: dict[str, list[dict]] = {}
-    ordered_thread_ids: list[str] = []
-    for hit in hits:
-        thread_id = hit["gmail_thread_id"]
-        if thread_id not in thread_to_hits:
-            thread_to_hits[thread_id] = []
-            ordered_thread_ids.append(thread_id)
-        thread_to_hits[thread_id].append(hit)
-
-    candidate_thread_ids = ordered_thread_ids[:max_threads]
-    if not candidate_thread_ids:
-        return hits
-
-    candidate_blocks: list[str] = []
-    for thread_id in candidate_thread_ids:
-        message_blocks: list[str] = []
-        for message in thread_to_hits[thread_id][:3]:
-            body_preview = (message.get("body_text") or "")[:350]
-            message_blocks.append(
-                "\n".join(
-                    [
-                        f"Subject: {message.get('subject', '')}",
-                        f"Sender: {message.get('sender', '')}",
-                        f"Date: {message.get('sent_at', '')}",
-                        f"Body: {body_preview}",
-                    ]
-                )
-            )
-        candidate_blocks.append(
-            f"Thread ID: {thread_id}\n" + "\n\n".join(message_blocks)
-        )
-
-    prompt = (
-        f"Question: {question}\n\n"
-        "Candidate threads:\n"
-        + "\n\n".join(candidate_blocks)
-    )
-
-    text = _generate_instruction_text(
-        system_instruction=THREAD_VERIFY_INSTRUCTION,
-        prompt=prompt,
-        max_tokens=180,
-    ).strip()
-
-    if not text:
-        return hits
-
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
-        return hits
-    if lines[0].upper() == "NONE":
-        return hits
-
-    selected_thread_ids = {
-        line
-        for line in lines
-        if line in set(candidate_thread_ids)
-    }
-    if not selected_thread_ids:
-        return hits
-
-    return [hit for hit in hits if hit["gmail_thread_id"] in selected_thread_ids]
-
-    return _dedupe_queries(parsed, max_queries)
 
 
 def answer_is_supported(question: str, answer: str, evidence: str) -> bool:

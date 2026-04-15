@@ -7,7 +7,9 @@ from collections import defaultdict
 from app.rendering import format_display_datetime
 
 INITIAL_TOP_K = 6
+SYNTHESIS_TOP_K = 12
 MAX_DISTINCT_THREADS = 2
+MAX_SYNTHESIS_THREADS = 4
 STRONG_MATCH_SCORE = 18.0
 STRONG_MATCH_MARGIN = 6.0
 
@@ -20,6 +22,23 @@ _STOPWORDS = {
     "that", "the", "their", "there", "these", "this", "to", "was", "were", "what",
     "when", "where", "which", "who", "why", "with",
 }
+
+_DATE_PHRASE_RE = re.compile(
+    r"\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:,\s*\d{4})?\b",
+    re.IGNORECASE,
+)
+_QUARTER_RE = re.compile(r"\bq[1-4]\s+20\d{2}\b", re.IGNORECASE)
+_MONEY_RE = re.compile(r"\$\d[\d,]*(?:\.\d+)?")
+_DOT_IDENTIFIER_RE = re.compile(r"\b[a-z0-9][a-z0-9.-]+\.[a-z]{2,}\b", re.IGNORECASE)
+_ALNUM_PHRASE_RE = re.compile(r"\b[a-z][a-z0-9+-]*\s+\d{1,4}\b", re.IGNORECASE)
+_SYNTHESIS_PREFIXES = (
+    "compare ",
+    "summarize ",
+    "summarise ",
+    "list ",
+    "pull together ",
+    "combine ",
+)
 
 def _normalise_and_expand_tokens(question: str) -> list[str]:
     cleaned = _FTS_SPECIAL.sub(" ", question).lower()
@@ -43,6 +62,15 @@ def _normalise_and_expand_tokens(question: str) -> list[str]:
     return sorted(expanded)
 
 
+def is_synthesis_question(question: str) -> bool:
+    lowered = question.lower()
+    if lowered.startswith(_SYNTHESIS_PREFIXES):
+        return True
+    if len(_question_terms(question)) >= 8 and (lowered.count(" and ") + lowered.count(",")) >= 2:
+        return True
+    return False
+
+
 def _question_terms(question: str) -> list[str]:
     return _normalise_and_expand_tokens(question)
 
@@ -58,6 +86,17 @@ def _question_phrases(question: str) -> list[str]:
             if phrase not in phrases:
                 phrases.append(phrase)
     return phrases[:8]
+
+
+def _extract_literal_clues(text: str) -> list[str]:
+    clues: list[str] = []
+    for pattern in (_DATE_PHRASE_RE, _QUARTER_RE, _MONEY_RE, _DOT_IDENTIFIER_RE, _ALNUM_PHRASE_RE):
+        for match in pattern.findall(text):
+            clue = match if isinstance(match, str) else " ".join(part for part in match if part)
+            cleaned = " ".join(str(clue).split()).strip()
+            if cleaned and cleaned not in clues:
+                clues.append(cleaned)
+    return clues
 
 
 def _phrase_hit_count(text: str, phrases: list[str]) -> int:
@@ -112,6 +151,64 @@ def _search_messages(
         }
         for r in rows
     ]
+
+
+def _should_run_literal_search(query: str) -> bool:
+    stripped = query.strip()
+    if not stripped:
+        return False
+    return bool(_extract_literal_clues(stripped) or len(stripped.split()) <= 4)
+
+
+def _search_messages_literal(
+    conn: sqlite3.Connection,
+    query: str,
+    top_k: int,
+    *,
+    query_index: int = 0,
+) -> list[dict]:
+    if not _should_run_literal_search(query):
+        return []
+
+    clues = _extract_literal_clues(query)
+    if not clues:
+        normalized = " ".join(query.lower().split())
+        clues = [normalized] if normalized else []
+    if not clues:
+        return []
+
+    results: list[dict] = []
+    seen_message_ids: set[str] = set()
+    for clue in clues[:3]:
+        like_pattern = f"%{' '.join(clue.lower().split())}%"
+        rows = conn.execute(
+            """SELECT gmail_message_id, gmail_thread_id, subject,
+                      sender, recipients, sent_at, body_text
+               FROM messages
+               WHERE lower(subject) LIKE ? OR lower(body_text) LIKE ?
+               ORDER BY sent_at DESC
+               LIMIT ?""",
+            (like_pattern, like_pattern, top_k),
+        ).fetchall()
+        for row in rows:
+            message_id = row[0]
+            if message_id in seen_message_ids:
+                continue
+            seen_message_ids.add(message_id)
+            results.append(
+                {
+                    "gmail_message_id": message_id,
+                    "gmail_thread_id": row[1],
+                    "subject": row[2],
+                    "sender": row[3],
+                    "recipients": row[4],
+                    "sent_at": row[5],
+                    "body_text": row[6],
+                    "_fts_rank": 0.0,
+                    "_query_index": query_index,
+                }
+            )
+    return results
 
 
 def _fetch_thread_messages(
@@ -207,11 +304,30 @@ def _select_thread_ids(ranked_threads: list[tuple[str, float]]) -> list[str]:
     return [thread_id for thread_id, _score in ranked_threads[:MAX_DISTINCT_THREADS]]
 
 
+def _select_thread_ids_for_mode(
+    ranked_threads: list[tuple[str, float]],
+    *,
+    synthesis: bool,
+) -> list[str]:
+    if not synthesis:
+        return _select_thread_ids(ranked_threads)
+
+    selected: list[str] = []
+    for thread_id, score in ranked_threads:
+        if score <= 0:
+            continue
+        selected.append(thread_id)
+        if len(selected) >= MAX_SYNTHESIS_THREADS:
+            break
+    return selected
+
+
 def _expand_top_threads(
     conn: sqlite3.Connection,
     seed_hits: list[dict],
     *,
     question: str,
+    synthesis: bool = False,
 ) -> list[dict]:
     if not seed_hits:
         return []
@@ -224,7 +340,10 @@ def _expand_top_threads(
 
     thread_messages = _fetch_thread_messages(conn, candidate_thread_ids)
     ranked_threads = _rank_threads(question, seed_hits, thread_messages)
-    selected_threads = _select_thread_ids(ranked_threads)
+    selected_threads = _select_thread_ids_for_mode(
+        ranked_threads,
+        synthesis=synthesis,
+    )
 
     ranked_thread_scores = {thread_id: score for thread_id, score in ranked_threads}
     expanded_hits: list[dict] = []
@@ -256,17 +375,34 @@ def has_confident_match(hits: list[dict]) -> bool:
 
 
 def search(conn: sqlite3.Connection, question: str) -> list[dict]:
-    seed_hits = _search_messages(conn, question, top_k=INITIAL_TOP_K)
-    return _expand_top_threads(conn, seed_hits, question=question)
+    synthesis = is_synthesis_question(question)
+    top_k = SYNTHESIS_TOP_K if synthesis else INITIAL_TOP_K
+    seed_hits = _search_messages(conn, question, top_k=top_k)
+    return _expand_top_threads(conn, seed_hits, question=question, synthesis=synthesis)
 
 
-def search_many(conn: sqlite3.Connection, queries: list[str], *, question: str | None = None) -> list[dict]:
+def search_many(
+    conn: sqlite3.Connection,
+    queries: list[str],
+    *,
+    question: str | None = None,
+    synthesis: bool = False,
+) -> list[dict]:
     """Run first-pass FTS retrieval for multiple lexical queries and merge hits."""
     merged_hits: list[dict] = []
     seen_message_ids: set[str] = set()
+    top_k = SYNTHESIS_TOP_K if synthesis else INITIAL_TOP_K
 
     for query_index, query in enumerate(queries):
-        hits = _search_messages(conn, query, top_k=INITIAL_TOP_K, query_index=query_index)
+        hits = _search_messages(conn, query, top_k=top_k, query_index=query_index)
+        hits.extend(
+            _search_messages_literal(
+                conn,
+                query,
+                top_k=top_k,
+                query_index=query_index,
+            )
+        )
         for hit in hits:
             message_id = hit["gmail_message_id"]
             if message_id in seen_message_ids:
@@ -275,7 +411,12 @@ def search_many(conn: sqlite3.Connection, queries: list[str], *, question: str |
             merged_hits.append(hit)
 
     ranking_question = question or (queries[0] if queries else "")
-    return _expand_top_threads(conn, merged_hits, question=ranking_question)
+    return _expand_top_threads(
+        conn,
+        merged_hits,
+        question=ranking_question,
+        synthesis=synthesis,
+    )
 
 
 def format_evidence(hits: list[dict]) -> str:
