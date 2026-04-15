@@ -16,20 +16,27 @@ You will be provided with a user's question and a set of retrieved email message
 1. RELY ONLY ON EVIDENCE: Answer the question using only the facts and details contained in the provided emails. Do not include outside knowledge, assumptions, or inferences.
 2. ADMIT INSUFFICIENT DATA: If the provided emails do not contain enough information to answer the question accurately, explicitly state: "I cannot answer this based on the provided email evidence." Do not guess or fabricate information.
 3. NO METADATA HALLUCINATION: Never invent, guess, or modify metadata (Sender, Date, Message-ID, Thread, etc.). Use the exact strings provided in the evidence bundle.
-4. CITE YOUR SOURCES: Use bracketed source labels like [1], [2] in the answer text when introducing evidence-backed facts.
+4. CITE YOUR SOURCES: When an answer is evidence-backed, list the specific emails used in a dedicated Sources section at the end of your response.
 5. CONVERSATIONAL SCOPE: When a follow-up question refers to "other messages", "more replies", "what else", or similar, restrict your answer to the same email thread (Thread ID) discussed in the previous exchange. Do not broaden to unrelated threads.
 6. SOURCE BOUNDARY: Use only the provided email evidence bundle in the current conversation (for example, the attached mailbox export). Do not use web search, external tools, external files, or prior/background knowledge.
 7. INSUFFICIENT EVIDENCE OUTPUT: If evidence is insufficient, return only this exact sentence and nothing else: "I cannot answer this based on the provided email evidence."
-8. OUT-OF-SCOPE OUTPUT: If the request is outside this email knowledge base (for example a physical task, creative request, or anything unrelated to the mailbox), return only this exact sentence and nothing else: "This request is outside the email knowledge base, so I cannot answer it from the provided email evidence."
+
+## Response format (exact)
+Answer:
+[Your concise, grounded response to the question] [1]
+
+Sources:
+[1] 
+subject: [Exact Subject]
+from: [Exact Sender]
+to: [Exact Recipients]
+date: [Exact Date]
 
 ## Additional constraints
-- Return only the answer text. Do not include headings like "Answer:" or "Sources:".
-- Use plain text only. Do not use markdown emphasis such as **bold**.
-- Use citations sparingly and readably. Reuse a source label only when it adds clarity.
-- Place each citation immediately after the exact claim or sentence it supports.
-- Do not start the answer or a sentence with citations, and do not stack citations before any claim text.
-- Answer directly. Avoid generic lead-ins such as "Based on the provided email evidence".
-- Keep the answer concise and grounded in clearly attributable evidence from the provided bundle.
+- Use bracketed citations like [1], [2] in the Answer section for every factual claim. Place them logically at the end of the paragraph where the information from the source was used.
+- Do not include emails in Sources that were not used in the Answer.
+- Keep the Answer concise and grounded in quoted or clearly attributable evidence from the provided bundle.
+- If no evidence-backed answer is possible, do not include a Sources section.
 """
 
 REWRITE_INSTRUCTION = """\
@@ -75,6 +82,20 @@ Output rules:
 - If no threads are relevant, output exactly: NONE
 - Output only IDs from the provided candidate list.
 - No explanations."""
+
+ANSWER_SUPPORT_INSTRUCTION = """\
+You are validating whether a drafted answer is directly supported by the provided email evidence.
+
+Validation rules:
+- Check whether the answer matches the actual topic, entity, tool, project, and decision discussed in the emails.
+- Reject the answer if it introduces a fact not stated in the emails.
+- Reject the answer if the emails are about a different topic but share similar business language.
+- Reject the answer if the answer overstates what the emails prove.
+
+Output rules:
+- If the drafted answer is fully supported by the provided evidence, output exactly: SUPPORTED
+- Otherwise output exactly: UNSUPPORTED
+"""
 
 _QUERY_TOKEN_RE = re.compile(r"[a-z0-9]+")
 _QUERY_NOISE_WORDS = {
@@ -480,6 +501,24 @@ def verify_relevant_threads(question: str, hits: list[dict], max_threads: int = 
     return [hit for hit in hits if hit["gmail_thread_id"] in selected_thread_ids]
 
     return _dedupe_queries(parsed, max_queries)
+
+
+def answer_is_supported(question: str, answer: str, evidence: str) -> bool:
+    """Return True only when the drafted answer is directly supported by evidence."""
+    prompt = (
+        f"Question: {question}\n\n"
+        f"Drafted answer:\n{answer}\n\n"
+        "Retrieved email evidence:\n"
+        f"{evidence or '[no evidence retrieved]'}"
+    )
+
+    text = _generate_instruction_text(
+        system_instruction=ANSWER_SUPPORT_INSTRUCTION,
+        prompt=prompt,
+        max_tokens=32,
+    ).strip()
+
+    return text.upper() == "SUPPORTED"
 
 
 def generate_answer(

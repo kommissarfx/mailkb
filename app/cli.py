@@ -17,6 +17,7 @@ from app.db import connect
 from app.parse_mbox import parse
 from app.ingest import ingest_messages, mailbox_summary
 from app.rendering import (
+    INSUFFICIENT_EVIDENCE_ANSWER,
     dedupe_inline_citations,
     ensure_at_least_one_citation,
     normalize_answer_text,
@@ -26,6 +27,7 @@ from app.rendering import (
 )
 from app.retrieve import search, search_many, format_evidence
 from app.answer import (
+    answer_is_supported,
     assess_relevance_and_plan_queries,
     generate_answer,
     rewrite_queries,
@@ -755,6 +757,16 @@ def _print_answer_view(
     return source_numbers
 
 
+def _print_full_letters_appendix(hits: list[dict], source_numbers: list[int]) -> None:
+    full_letters = render_sources(hits, source_numbers, full_letters=True)
+    if not full_letters:
+        return
+    print()
+    print(_neutral_label("Full letters"))
+    print(full_letters)
+    print()
+
+
 def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
     print()
     print(_thinking_label("Thinking..."), flush=True)
@@ -781,6 +793,12 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
         print(_heading("Retrieved sources:"))
         print(evidence)
         return None
+
+    try:
+        if not answer_is_supported(question, answer, evidence):
+            answer = INSUFFICIENT_EVIDENCE_ANSWER
+    except Exception:
+        pass
 
     return hits, answer
 
@@ -998,12 +1016,7 @@ def _run_question_flow(conn) -> None:
                 break
             if action == "letters":
                 if source_numbers and not letters_expanded:
-                    source_numbers = _print_answer_view(
-                        answer_text,
-                        hits,
-                        full_letters=True,
-                        refresh=True,
-                    )
+                    _print_full_letters_appendix(hits, source_numbers)
                     letters_expanded = True
                 continue
             if action == "menu":
