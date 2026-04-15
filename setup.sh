@@ -22,15 +22,33 @@ source .venv/bin/activate
 pip install --quiet --upgrade pip setuptools wheel
 pip install --quiet -e .
 
+upsert_env_var() {
+    local key="$1"
+    local value="$2"
+    local tmp_file
+    tmp_file=".env.tmp"
+    awk -v key="$key" -v value="$value" '
+        BEGIN { found = 0 }
+        $0 ~ ("^" key "=") {
+            print key "=" value
+            found = 1
+            next
+        }
+        { print }
+        END {
+            if (!found) {
+                print key "=" value
+            }
+        }
+    ' .env > "$tmp_file"
+    mv "$tmp_file" .env
+}
+
 # 3. Create .env from example if it doesn't exist
 if [ ! -f .env ]; then
     cp .env.example .env
     echo ""
-    echo "Created $(pwd)/.env — open it and add your model provider API key."
-    echo "Default .env.example is configured for Claude Haiku 4.5:"
-    echo "  https://console.anthropic.com/settings/keys"
-    echo "Gemini is still supported if you switch LLM_PROVIDER:"
-    echo "  https://aistudio.google.com/apikey"
+    echo "Created $(pwd)/.env"
 else
     echo "Using existing $(pwd)/.env"
 fi
@@ -40,6 +58,51 @@ if [ -f .envnano.env ] || [ -f .env.txt ]; then
     echo "Warning: possible wrong env filename detected (.envnano.env or .env.txt)."
     echo "Only $(pwd)/.env is loaded by mailkb."
 fi
+
+echo ""
+echo "Select model provider:"
+echo "  1) Claude (Anthropic)"
+echo "  2) Gemini (Google)"
+read -r -p "Choose provider [1/2] (default 1): " provider_choice
+
+if [ "$provider_choice" = "2" ]; then
+    provider="gemini"
+    key_name="GEMINI_API_KEY"
+    model_name="GEMINI_MODEL"
+    default_model="gemini-2.5-flash"
+    key_url="https://aistudio.google.com/apikey"
+else
+    provider="claude"
+    key_name="ANTHROPIC_API_KEY"
+    model_name="ANTHROPIC_MODEL"
+    default_model="claude-haiku-4-5"
+    key_url="https://console.anthropic.com/settings/keys"
+fi
+
+upsert_env_var "LLM_PROVIDER" "$provider"
+upsert_env_var "$model_name" "$default_model"
+
+existing_key="$(grep -E "^${key_name}=" .env | head -n 1 | cut -d '=' -f 2-)"
+
+echo ""
+if [ -n "$existing_key" ]; then
+    read -r -s -p "${key_name} already exists. Enter new key or press Enter to keep current: " provider_key
+    echo ""
+else
+    read -r -s -p "Enter ${key_name}: " provider_key
+    echo ""
+fi
+
+if [ -n "$provider_key" ]; then
+    upsert_env_var "$key_name" "$provider_key"
+    echo "Saved ${key_name} in .env"
+elif [ -n "$existing_key" ]; then
+    echo "Keeping existing ${key_name}"
+else
+    echo "No ${key_name} provided. You can add it later in .env"
+fi
+
+echo "Key source: $key_url"
 
 # 5. Ingest the mailbox (no API key needed for this step)
 MBOX="Takeout/Mail/All mail Including Spam and Trash.mbox"

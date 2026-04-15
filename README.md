@@ -10,9 +10,8 @@ git clone https://github.com/kommissarfx/mailkb.git
 cd mailkb
 bash setup.sh
 
-# 2) Add your API key to .env
-# Default provider: Claude Haiku 4.5
-# Edit ./.env (project root) and set ANTHROPIC_API_KEY from https://console.anthropic.com/settings/keys
+# 2) During setup, choose provider (Claude/Gemini) and paste the matching API key when prompted
+# setup.sh writes values directly to .env for you
 
 # 3) Activate the environment and ask questions
 source .venv/bin/activate
