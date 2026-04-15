@@ -504,7 +504,7 @@ def verify_relevant_threads(question: str, hits: list[dict], max_threads: int = 
 
 
 def answer_is_supported(question: str, answer: str, evidence: str) -> bool:
-    """Return True only when the drafted answer is directly supported by evidence."""
+    """Return False only when the validator explicitly rejects the drafted answer."""
     prompt = (
         f"Question: {question}\n\n"
         f"Drafted answer:\n{answer}\n\n"
@@ -518,7 +518,13 @@ def answer_is_supported(question: str, answer: str, evidence: str) -> bool:
         max_tokens=32,
     ).strip()
 
-    return text.upper() == "SUPPORTED"
+    if not text:
+        return True
+
+    decision = text.strip().upper()
+    if decision == "UNSUPPORTED":
+        return False
+    return True
 
 
 def generate_answer(

@@ -132,6 +132,8 @@ is_real_key() {
 
 # 3. Create .env from example if it doesn't exist
 if [ ! -f .env ]; then
+    echo ""
+    echo "Configuring local environment..."
     cp .env.example .env
     echo ""
     echo "Created $(pwd)/.env"

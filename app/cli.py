@@ -25,20 +25,18 @@ from app.rendering import (
     render_search_results,
     render_sources,
 )
-from app.retrieve import search, search_many, format_evidence
+from app.retrieve import format_evidence, has_confident_match, search, search_many
 from app.answer import (
     answer_is_supported,
-    assess_relevance_and_plan_queries,
     generate_answer,
     rewrite_queries,
-    verify_relevant_threads,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = str(PROJECT_ROOT / "data" / "mailbox.db")
 ENV_FILE_NAME = ".env"
 ENV_FILE_PATH = PROJECT_ROOT / ENV_FILE_NAME
-MAX_RETRIEVAL_ROUNDS = 3
+MAX_RETRIEVAL_ROUNDS = 2
 INITIAL_QUERY_LIMIT = 5
 RETRY_QUERY_LIMIT = 3
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
@@ -395,21 +393,12 @@ def _retrieve_evidence(
     history: list[dict] | None = None,
 ) -> tuple[list[dict], str]:
     attempted_queries: list[str] = []
-    unchanged_rounds = 0
-
-    try:
-        pending_queries = rewrite_queries(history, question, max_queries=INITIAL_QUERY_LIMIT)
-    except Exception:
-        pending_queries = [question]
-
-    pending_queries = _merge_queries(pending_queries, max_queries=INITIAL_QUERY_LIMIT)
-    if not pending_queries:
-        pending_queries = [question]
+    pending_queries = [question]
 
     hits: list[dict] = []
     evidence = ""
 
-    for _ in range(MAX_RETRIEVAL_ROUNDS):
+    for round_index in range(MAX_RETRIEVAL_ROUNDS):
         queries_to_run = _merge_queries(
             [query for query in pending_queries if query not in attempted_queries],
             max_queries=INITIAL_QUERY_LIMIT,
@@ -418,42 +407,28 @@ def _retrieve_evidence(
             break
 
         attempted_queries.extend(queries_to_run)
-        new_hits = search_many(conn, queries_to_run)
-        merged_hits = _merge_hits(hits, new_hits)
-        if len(merged_hits) == len(hits):
-            unchanged_rounds += 1
-        else:
-            unchanged_rounds = 0
-
-        hits = merged_hits
+        ranking_context = " ".join(_merge_queries([question], attempted_queries, max_queries=INITIAL_QUERY_LIMIT))
+        hits = search_many(conn, attempted_queries, question=ranking_context)
         evidence = format_evidence(hits)
 
+        if hits and has_confident_match(hits):
+            break
+
+        if round_index > 0:
+            break
+
         try:
-            is_relevant, refined_queries = assess_relevance_and_plan_queries(
-                question=question,
-                evidence=evidence,
-                attempted_queries=attempted_queries,
-                max_queries=RETRY_QUERY_LIMIT,
+            rewrites = rewrite_queries(
+                history,
+                question,
+                max_queries=INITIAL_QUERY_LIMIT,
             )
         except Exception:
-            break
-
-        if is_relevant:
-            break
-
-        pending_queries = _merge_queries(refined_queries, max_queries=RETRY_QUERY_LIMIT)
-        if not pending_queries:
-            break
-
-        if unchanged_rounds >= 2:
-            break
-
-    if hits:
-        try:
-            hits = verify_relevant_threads(question, hits, max_threads=2)
-            evidence = format_evidence(hits)
-        except Exception:
-            evidence = format_evidence(hits)
+            rewrites = []
+        pending_queries = _merge_queries(
+            [query for query in rewrites if query.strip() != question.strip()],
+            max_queries=RETRY_QUERY_LIMIT,
+        )
 
     return hits, evidence
 
