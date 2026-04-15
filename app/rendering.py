@@ -96,9 +96,9 @@ def render_sources(hits: list[dict], source_numbers: list[int], *, full_letters:
         hit = hits[hit_index - 1]
         lines = [
             f"[{display_number}] {hit['subject']}",
-            f"From: {hit['sender']}",
-            f"To: {hit['recipients']}",
-            f"Date: {format_display_datetime(hit['sent_at'])}",
+            f"from: {hit['sender']}",
+            f"to: {hit['recipients']}",
+            f"date: {format_display_datetime(hit['sent_at'])}",
         ]
         if full_letters:
             lines.extend(
@@ -108,4 +108,27 @@ def render_sources(hits: list[dict], source_numbers: list[int], *, full_letters:
                 ]
             )
         parts.append("\n".join(lines).strip())
-    return "\n\n".join(parts)
+    separator = "\n" + ("-" * 72) + "\n"
+    return separator.join(parts)
+
+
+def render_search_results(hits: list[dict]) -> str:
+    """Render lightweight search results without answer-mode citation wording."""
+    if not hits:
+        return ""
+
+    parts: list[str] = []
+    for i, hit in enumerate(hits, start=1):
+        lines = [
+            f"[{i}]",
+            f"subject: {hit['subject']}",
+            f"from: {hit['sender']}",
+            f"to: {hit['recipients']}",
+            f"date: {format_display_datetime(hit['sent_at'])}",
+            "",
+            hit["body_text"].strip(),
+        ]
+        parts.append("\n".join(lines).strip())
+
+    separator = "\n" + ("-" * 72) + "\n"
+    return separator.join(parts)

@@ -21,6 +21,7 @@ from app.rendering import (
     dedupe_inline_citations,
     ensure_at_least_one_citation,
     renumber_citations,
+    render_search_results,
     render_sources,
 )
 from app.retrieve import search, search_many, format_evidence
@@ -585,7 +586,7 @@ def _run_search_flow(conn) -> None:
         else:
             print()
             print(_heading("Search results"))
-            print(format_evidence(hits))
+            print(render_search_results(hits))
             print()
 
         while True:
@@ -593,7 +594,6 @@ def _run_search_flow(conn) -> None:
                 "Search",
                 "Choose what to do next:",
                 [
-                    ("letters", "Show full letters"),
                     ("search", "Run a new search"),
                     ("menu", "Return to menu"),
                     ("exit", "Exit"),
@@ -606,17 +606,6 @@ def _run_search_flow(conn) -> None:
                 break
             if action == "menu":
                 return
-            if action == "letters":
-                if not hits:
-                    print(_warning("There are no letters to show for this search."))
-                    continue
-                source_numbers = list(range(1, len(hits) + 1))
-                full_letters = render_sources(hits, source_numbers, full_letters=True)
-                if full_letters:
-                    print()
-                    print(_heading("Full letters"))
-                    print(full_letters)
-                    print()
 
 
 def _run_settings_flow() -> str:
@@ -832,7 +821,7 @@ def cmd_search(args):
         sys.exit(0)
 
     print(f"Retrieved {len(hits)} messages across top matching threads:\n")
-    print(format_evidence(hits))
+    print(render_search_results(hits))
 
 
 def cmd_help(_args):
