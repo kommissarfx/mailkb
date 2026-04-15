@@ -34,28 +34,26 @@ Opens the interactive app with arrow-key menus:
 - Ask
 - Search
 - Help
+- LLM Provider
 - Exit
 
 The welcome screen describes the app as:
 
 > AI-powered inbox knowledge base. Ask a question about your emails in natural language and receive an accurate, cited answer.
 
+In `Ask`, press Enter on an empty question to return to the main menu.
+
 After each answer, the app lets you:
 
 - Ask a new question
-- Show full source letters
-- Return to menu
-- Help
-- Exit
-
-The `Search` screen is a read-only evidence browser. It shows retrieved messages without calling the model, then lets you:
-
 - Show full letters
-- Run a new search
 - Return to menu
-- Exit
 
-`Help` includes the command reference plus a `Settings / change provider key` entry where you can:
+The `Search` screen is a read-only evidence browser. It shows a `Results` heading, then the matching emails without calling the model. From there you can run a new search or return to the menu.
+
+`Help` is an interactive command list with short descriptions, styled like the main command picker.
+
+`LLM Provider` is available directly from the main menu, where you can:
 
 - replace the current provider API key
 - switch between Claude and Gemini

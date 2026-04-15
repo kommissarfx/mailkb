@@ -8,6 +8,10 @@ from datetime import datetime
 _CITATION_RE = re.compile(r"\[(\d+)\]")
 _HEADING_RE = re.compile(r"^\s*(Answer|Sources)\s*:\s*$", re.IGNORECASE | re.MULTILINE)
 _SOURCE_BLOCK_RE = re.compile(r"\n\s*Sources\s*:\s*.*$", re.IGNORECASE | re.DOTALL)
+INSUFFICIENT_EVIDENCE_ANSWER = "I cannot answer this based on the provided email evidence."
+OUT_OF_SCOPE_ANSWER = (
+    "This request is outside the email knowledge base, so I cannot answer it from the provided email evidence."
+)
 
 
 def format_display_datetime(raw_value: str) -> str:
@@ -31,6 +35,25 @@ def clean_answer_text(text: str) -> str:
     cleaned = _SOURCE_BLOCK_RE.sub("", cleaned).strip()
     cleaned = _HEADING_RE.sub("", cleaned).strip()
     return cleaned
+
+
+def normalize_answer_text(text: str) -> tuple[str, bool]:
+    """Collapse provider refusals into a small set of source-free responses."""
+    cleaned = clean_answer_text(text)
+    lowered = cleaned.lower()
+
+    if (
+        "outside the email knowledge base" in lowered
+        or "not a question about the corporate email knowledge base" in lowered
+        or "not related to the email knowledge base" in lowered
+        or "not about the email knowledge base" in lowered
+    ):
+        return OUT_OF_SCOPE_ANSWER, True
+
+    if INSUFFICIENT_EVIDENCE_ANSWER.lower() in lowered:
+        return INSUFFICIENT_EVIDENCE_ANSWER, True
+
+    return cleaned, False
 
 
 def dedupe_inline_citations(text: str) -> str:
@@ -108,24 +131,6 @@ def render_sources(hits: list[dict], source_numbers: list[int], *, full_letters:
                 ]
             )
         parts.append("\n".join(lines).strip())
-    separator = "\n" + ("-" * 72) + "\n"
-    return separator.join(parts)
-
-
-def render_source_bodies(hits: list[dict], source_numbers: list[int]) -> str:
-    """Render only email bodies so ask-mode can expand sources without duplicating cards."""
-    if not hits or not source_numbers:
-        return ""
-
-    parts: list[str] = []
-    for display_number, hit_index in enumerate(source_numbers, start=1):
-        hit = hits[hit_index - 1]
-        lines = [
-            f"[{display_number}]",
-            hit["body_text"].strip(),
-        ]
-        parts.append("\n".join(lines).strip())
-
     separator = "\n" + ("-" * 72) + "\n"
     return separator.join(parts)
 

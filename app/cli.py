@@ -17,11 +17,10 @@ from app.db import connect
 from app.parse_mbox import parse
 from app.ingest import ingest_messages, mailbox_summary
 from app.rendering import (
-    clean_answer_text,
     dedupe_inline_citations,
     ensure_at_least_one_citation,
+    normalize_answer_text,
     renumber_citations,
-    render_source_bodies,
     render_search_results,
     render_sources,
 )
@@ -74,12 +73,12 @@ def _accent(text: str) -> str:
     return _style(text, "1;34")
 
 
-def _answer_label(text: str) -> str:
-    return _style(text, "1;32")
+def _neutral_label(text: str) -> str:
+    return _style(text, "1")
 
 
 def _thinking_label(text: str) -> str:
-    return _style(text, "1;36")
+    return _neutral_label(text)
 
 
 def _strip_ansi(text: str) -> str:
@@ -235,9 +234,8 @@ def _recover_after_provider_update() -> str:
             ("retry", "Resend the question"),
             ("ask", "Ask new question"),
             ("menu", "Return to menu"),
-            ("exit", "Exit"),
         ],
-    ) or "exit"
+    ) or "menu"
 
 
 def _recover_from_api_error() -> str:
@@ -250,12 +248,11 @@ def _recover_from_api_error() -> str:
                 ("switch_claude", "Switch to Claude"),
                 ("switch_gemini", "Switch to Gemini"),
                 ("menu", "Return to main menu"),
-                ("exit", "Exit"),
             ],
         )
 
-        if action in (None, "exit"):
-            return "exit"
+        if action is None:
+            return "menu"
         if action == "menu":
             return "menu"
         if action == "new_key":
@@ -411,8 +408,10 @@ def _help_text() -> str:
             "Interactive mode",
             "  Ask. Email Q&A in natural language",
             "  Search. Look up letters by keyword",
-            "  Help. List available commands and settings",
+            "  Help. Browse interactive help topics",
+            "  LLM Provider. Change provider or API key",
             "  Exit. Close the app",
+            "  In Ask, press Enter on an empty question to return to the main menu",
         ]
     )
 
@@ -431,18 +430,34 @@ def _show_help_text() -> None:
     print()
 
 
-def _choose_option(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
+def _option_key(option: tuple[str, ...]) -> str:
+    return option[0]
+
+
+def _option_label(option: tuple[str, ...]) -> str:
+    return option[1]
+
+
+def _option_description(option: tuple[str, ...]) -> str:
+    return option[2] if len(option) > 2 else ""
+
+
+def _choose_option(title: str, text: str, options: list[tuple[str, ...]]) -> str | None:
     if CAN_USE_INTERACTIVE_MENUS:
         return _choose_option_interactive(title, text, options)
     return _choose_option_numeric(title, text, options)
 
 
-def _choose_option_numeric(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
+def _choose_option_numeric(title: str, text: str, options: list[tuple[str, ...]]) -> str | None:
     print()
     print(_heading(title))
     print(_muted(text))
-    for index, (_, label) in enumerate(options, start=1):
+    for index, option in enumerate(options, start=1):
+        label = _option_label(option)
+        description = _option_description(option)
         print(f"  {_accent(str(index) + '.')} {label}")
+        if description:
+            print(f"     {_muted(description)}")
 
     while True:
         try:
@@ -458,13 +473,15 @@ def _choose_option_numeric(title: str, text: str, options: list[tuple[str, str]]
             continue
         selected = int(raw)
         if 1 <= selected <= len(options):
-            selected_key, selected_label = options[selected - 1]
+            selected_option = options[selected - 1]
+            selected_key = _option_key(selected_option)
+            selected_label = _option_label(selected_option)
             print(_success(f"Selected: {selected_label}"))
             return selected_key
         print(_warning("That option is not available."))
 
 
-def _choose_option_interactive(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
+def _choose_option_interactive(title: str, text: str, options: list[tuple[str, ...]]) -> str | None:
     selected_index = 0
     result: str | None = None
 
@@ -473,10 +490,14 @@ def _choose_option_interactive(title: str, text: str, options: list[tuple[str, s
             ("", _strip_ansi(_heading(title)) + "\n"),
             ("", _strip_ansi(_muted(text)) + "\n\n"),
         ]
-        for index, (_, label) in enumerate(options):
+        for index, option in enumerate(options):
+            label = _option_label(option)
+            description = _option_description(option)
             cursor = "❯ " if index == selected_index else "  "
             style = "reverse" if index == selected_index else ""
             fragments.append((style, f"{cursor}{label}\n"))
+            if description:
+                fragments.append(("fg:#9a9a9a", f"   {description}\n"))
         fragments.append(("", "\nUse ↑/↓ to move. Press Enter to select."))
         return fragments
 
@@ -524,22 +545,31 @@ def _choose_option_interactive(title: str, text: str, options: list[tuple[str, s
         print("\nGoodbye.")
         return None
 
-    selected_label = next(label for key, label in options if key == result)
+    selected_label = next(
+        _option_label(option)
+        for option in options
+        if _option_key(option) == result
+    )
     print(_success(f"Selected: {selected_label}"))
     return result
 
 
 def _prompt_for_question() -> str | None:
     try:
-        question = input(f"{_accent('Question: ')}").strip()
+        question = input(f"{_accent('Question (press Enter to return): ')}").strip()
     except (EOFError, KeyboardInterrupt):
         print("\nGoodbye.")
         return None
+    if not question or question.lower() in {"/back", "/menu"}:
+        return "__menu__"
     return question
 
 
 def _prepare_answer_output(answer_text: str, hits: list[dict]) -> tuple[str, list[int]]:
-    cleaned = clean_answer_text(answer_text)
+    cleaned, suppress_sources = normalize_answer_text(answer_text)
+    if suppress_sources:
+        return cleaned, []
+
     cleaned = dedupe_inline_citations(cleaned)
     cleaned, source_numbers = ensure_at_least_one_citation(cleaned, len(hits))
     cleaned, source_numbers = renumber_citations(cleaned, source_numbers)
@@ -554,23 +584,47 @@ def _render_answer_output(
 ) -> tuple[str, list[int]]:
     cleaned, source_numbers = _prepare_answer_output(answer_text, hits)
     parts = [
-        _answer_label("Answer:"),
+        _heading("Results"),
         cleaned,
     ]
     compact_sources = render_sources(hits, source_numbers, full_letters=full_letters)
     if compact_sources:
-        parts.extend(["", _heading("Sources:"), compact_sources])
+        parts.extend(["", _neutral_label("Sources"), compact_sources])
     return "\n".join(parts).strip(), source_numbers
 
 
-def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] | None:
+def _clear_screen() -> None:
+    if CAN_USE_INTERACTIVE_MENUS:
+        print("\033[2J\033[H", end="")
+
+
+def _print_answer_view(
+    answer_text: str,
+    hits: list[dict],
+    *,
+    full_letters: bool = False,
+    refresh: bool = False,
+) -> list[int]:
+    if refresh:
+        _clear_screen()
+    rendered_output, source_numbers = _render_answer_output(
+        answer_text,
+        hits,
+        full_letters=full_letters,
+    )
+    print()
+    print(rendered_output)
+    print()
+    return source_numbers
+
+
+def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
     print()
     print(_thinking_label("Thinking..."), flush=True)
 
     hits, evidence = _retrieve_evidence(conn, question)
     if not hits:
-        print(f"\n{_warning('No relevant messages found.')}\n")
-        return None
+        return [], "I cannot answer this based on the provided email evidence."
 
     try:
         answer = generate_answer(question, evidence)
@@ -591,11 +645,7 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] |
         print(evidence)
         return None
 
-    rendered_output, source_numbers = _render_answer_output(answer, hits, full_letters=False)
-    print()
-    print(rendered_output)
-    print()
-    return hits, rendered_output, source_numbers
+    return hits, answer
 
 
 def _prompt_for_search_query() -> str | None:
@@ -622,7 +672,7 @@ def _run_search_flow(conn) -> None:
             print()
         else:
             print()
-            print(_heading("Search results"))
+            print(_heading("Results"))
             print(render_search_results(hits))
             print()
 
@@ -633,12 +683,10 @@ def _run_search_flow(conn) -> None:
                 [
                     ("search", "Run a new search"),
                     ("menu", "Return to menu"),
-                    ("exit", "Exit"),
                 ],
             )
-            if action in (None, "exit"):
-                print("Goodbye.")
-                raise SystemExit(0)
+            if action is None:
+                return
             if action == "search":
                 break
             if action == "menu":
@@ -649,19 +697,18 @@ def _run_settings_flow() -> str:
     while True:
         provider = _provider_label()
         action = _choose_option(
-            "Settings",
+            "LLM Provider",
             f"Current provider: {provider}",
             [
-                ("key", f"Change {_provider_label()} API key"),
-                ("claude", "Switch provider to Claude"),
-                ("gemini", "Switch provider to Gemini"),
+                ("key", f"Change {provider} API key"),
+                ("claude", "Switch to Claude"),
+                ("gemini", "Switch to Gemini"),
                 ("back", "Back"),
-                ("exit", "Exit"),
             ],
         )
 
-        if action in (None, "exit"):
-            return "exit"
+        if action is None:
+            return "back"
         if action == "back":
             return "back"
         if action == "key":
@@ -677,47 +724,35 @@ def _run_settings_flow() -> str:
             continue
 
 
-def _run_help_flow() -> None:
-    while True:
-        _show_help_text()
-        action = _choose_option(
-            "Help",
-            "Choose what to do next:",
-            [
-                ("settings", "Settings / change provider key"),
-                ("back", "Return to menu"),
-                ("exit", "Exit"),
-            ],
-        )
-        if action in (None, "exit"):
-            print("Goodbye.")
-            raise SystemExit(0)
-        if action == "back":
-            return
-        if action == "settings":
-            result = _run_settings_flow()
-            if result == "exit":
-                print("Goodbye.")
-                raise SystemExit(0)
+def _run_help_flow() -> str | None:
+    provider = _provider_label()
+    return _choose_option(
+        "Help",
+        "Choose an item:",
+        [
+            ("ask", "Ask", "Ask a question about the email archive and get a cited answer."),
+            ("search", "Search", "Browse letters by keyword without calling the model."),
+            ("provider", "LLM Provider", f"Current: {provider}. Change provider or update the API key."),
+            ("back", "Back", "Return to the main menu."),
+        ],
+    )
 
 
 def _run_question_flow(conn) -> None:
     while True:
-        _require_api_key()
         question = _prompt_for_question()
         if question is None:
             return
-        if not question:
-            continue
+        if question == "__menu__":
+            return
+
+        _require_api_key()
 
         while True:
             try:
                 result = _answer_question(conn, question)
             except Exception:
                 recovery = _recover_from_api_error()
-                if recovery == "exit":
-                    print("Goodbye.")
-                    raise SystemExit(0)
                 if recovery == "menu":
                     return
                 if recovery == "ask":
@@ -730,7 +765,8 @@ def _run_question_flow(conn) -> None:
 
         if result is None:
             continue
-        hits, _, source_numbers = result
+        hits, answer_text = result
+        source_numbers = _print_answer_view(answer_text, hits, full_letters=False)
         letters_expanded = False
 
         while True:
@@ -738,11 +774,10 @@ def _run_question_flow(conn) -> None:
                 ("ask", "Ask new question"),
             ]
             if not letters_expanded:
-                options.append(("letters", "Show full source letters"))
+                options.append(("letters", "Show full letters"))
             options.extend(
                 [
                     ("menu", "Return to menu"),
-                    ("exit", "Exit"),
                 ]
             )
             action = _choose_option(
@@ -751,18 +786,18 @@ def _run_question_flow(conn) -> None:
                 options,
             )
 
-            if action in (None, "exit"):
-                print("Goodbye.")
-                raise SystemExit(0)
+            if action is None:
+                return
             if action == "ask":
                 break
             if action == "letters":
-                full_letters = render_source_bodies(hits, source_numbers)
-                if full_letters and not letters_expanded:
-                    print()
-                    print(_heading("Full source letters"))
-                    print(full_letters)
-                    print()
+                if source_numbers and not letters_expanded:
+                    source_numbers = _print_answer_view(
+                        answer_text,
+                        hits,
+                        full_letters=True,
+                        refresh=True,
+                    )
                     letters_expanded = True
                 continue
             if action == "menu":
@@ -797,10 +832,11 @@ def _interactive_app() -> None:
                 "mailkb",
                 "Choose an action:",
                 [
-                    ("ask", "Ask"),
-                    ("search", "Search"),
-                    ("help", "Help"),
-                    ("exit", "Exit"),
+                    ("ask", "Ask", "Ask a question about the email archive and get a cited answer."),
+                    ("search", "Search", "Browse letters by keyword without calling the model."),
+                    ("help", "Help", "Browse interactive help topics and shortcuts."),
+                    ("provider", "LLM Provider", f"Current: {_provider_label()}. Change provider or update the API key."),
+                    ("exit", "Exit", "Close mailkb."),
                 ],
             )
 
@@ -808,7 +844,16 @@ def _interactive_app() -> None:
                 print("Goodbye.")
                 return
             if action == "help":
-                _run_help_flow()
+                help_action = _run_help_flow()
+                if help_action == "ask":
+                    _run_question_flow(conn)
+                elif help_action == "search":
+                    _run_search_flow(conn)
+                elif help_action == "provider":
+                    _run_settings_flow()
+                continue
+            if action == "provider":
+                _run_settings_flow()
                 continue
             if action == "ask":
                 _run_question_flow(conn)
@@ -843,6 +888,8 @@ def cmd_ask(args):
 
     if result is None:
         sys.exit(1)
+    hits, answer_text = result
+    _print_answer_view(answer_text, hits, full_letters=False)
 
 
 def cmd_search(args):
