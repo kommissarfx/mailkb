@@ -65,6 +65,11 @@ HELP_SECTIONS = [
         ],
     ),
 ]
+PROVIDER_CHOICES = (
+    ("claude", "Claude"),
+    ("gemini", "Gemini"),
+    ("llmapi", "LLMAPI"),
+)
 
 
 def _style(text: str, code: str) -> str:
@@ -105,6 +110,10 @@ def _thinking_label(text: str) -> str:
     return _neutral_label(text)
 
 
+def _reverse(text: str) -> str:
+    return _style(text, "7")
+
+
 def _strip_ansi(text: str) -> str:
     cleaned = []
     in_escape = False
@@ -120,8 +129,33 @@ def _strip_ansi(text: str) -> str:
     return "".join(cleaned)
 
 
+def _normalize_provider(provider: str | None) -> str | None:
+    normalized = (provider or "").strip().lower()
+    if normalized in {choice[0] for choice in PROVIDER_CHOICES}:
+        return normalized
+    return None
+
+
 def _get_provider() -> str:
-    return os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
+    return _normalize_provider(os.environ.get("LLM_PROVIDER")) or "gemini"
+
+
+def _read_env_config() -> dict[str, str]:
+    if not ENV_FILE_PATH.exists():
+        return {}
+
+    config: dict[str, str] = {}
+    for line in ENV_FILE_PATH.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        config[key.strip()] = value.strip()
+    return config
+
+
+def _provider_from_env_file() -> str | None:
+    return _normalize_provider(_read_env_config().get("LLM_PROVIDER"))
 
 
 def _find_misnamed_env_files() -> list[str]:
@@ -138,7 +172,20 @@ def _find_misnamed_env_files() -> list[str]:
 
 
 def _require_api_key() -> None:
-    provider = _get_provider()
+    misnamed = _find_misnamed_env_files()
+    env_provider = _provider_from_env_file()
+
+    if not ENV_FILE_PATH.exists() or env_provider is None:
+        print(_error("Error: API key is not configured."), file=sys.stderr)
+        print(f"Expected file: {ENV_FILE_PATH}", file=sys.stderr)
+        if misnamed:
+            print("\nPossible wrong env filename(s) found:", file=sys.stderr)
+            for name in misnamed:
+                print(f"  - {name}", file=sys.stderr)
+            print(f"Rename the correct one to '{ENV_FILE_NAME}'.", file=sys.stderr)
+        sys.exit(1)
+
+    provider = env_provider
     if provider == "claude":
         api_key_name = "ANTHROPIC_API_KEY"
         api_key = os.environ.get(api_key_name, "").strip()
@@ -161,7 +208,6 @@ def _require_api_key() -> None:
     print(f"  {api_key_name}=your-api-key", file=sys.stderr)
     print(f"Get key: {setup_hint}", file=sys.stderr)
 
-    misnamed = _find_misnamed_env_files()
     if misnamed:
         print("\nPossible wrong env filename(s) found:", file=sys.stderr)
         for name in misnamed:
@@ -275,16 +321,18 @@ def _recover_after_provider_update() -> str:
 
 def _recover_from_api_error() -> str:
     while True:
+        options = [("new_key", "Enter a new key")]
+        current_provider = _get_provider()
+        for provider, label in PROVIDER_CHOICES:
+            if provider == current_provider:
+                continue
+            options.append((f"switch_{provider}", f"Switch to {label}"))
+        options.append(("menu", "Return to main menu"))
+
         action = _choose_option(
             "Connection help",
             "Choose how to fix the provider settings:",
-            [
-                ("new_key", "Enter a new key"),
-                ("switch_claude", "Switch to Claude"),
-                ("switch_gemini", "Switch to Gemini"),
-                ("switch_llmapi", "Switch to LLMAPI"),
-                ("menu", "Return to main menu"),
-            ],
+            options,
             echo_selection=False,
         )
 
@@ -296,29 +344,19 @@ def _recover_from_api_error() -> str:
             if _enter_new_key_for_current_provider():
                 return _recover_after_provider_update()
             continue
-        if action == "switch_claude":
-            _set_provider("claude")
-            if _enter_new_key_for_current_provider():
-                return _recover_after_provider_update()
-            continue
-        if action == "switch_gemini":
-            _set_provider("gemini")
-            if _enter_new_key_for_current_provider():
-                return _recover_after_provider_update()
-            continue
-        if action == "switch_llmapi":
-            _set_provider("llmapi")
+        if action.startswith("switch_"):
+            provider = action.removeprefix("switch_")
+            _set_provider(provider)
             if _enter_new_key_for_current_provider():
                 return _recover_after_provider_update()
             continue
 
 
 def _provider_label(provider: str | None = None) -> str:
-    current = (provider or _get_provider()).strip().lower()
-    if current == "claude":
-        return "Claude"
-    if current == "llmapi":
-        return "LLMAPI"
+    current = _normalize_provider(provider or _get_provider()) or "gemini"
+    for provider_key, label in PROVIDER_CHOICES:
+        if provider_key == current:
+            return label
     return "Gemini"
 
 
@@ -440,26 +478,60 @@ def cmd_ingest(args):
     print(f"Skipped parser artifacts: {parser_stats['parser_artifacts']}")
 
 
-def _help_text() -> str:
-    lines: list[str] = []
+def _help_rows(*, include_back: bool = False, include_instructions: bool = False) -> list[tuple[str, str, str | None]]:
+    rows: list[tuple[str, str, str | None]] = [("title", "Help", None)]
     for section_title, entries in HELP_SECTIONS:
-        if lines:
-            lines.append("")
-        lines.append(section_title)
+        rows.append(("blank", "", None))
+        rows.append(("section", section_title, None))
         for command, description in entries:
-            lines.append(f"  {command} - {description}")
+            rows.append(("entry", command, description))
+    if include_back:
+        rows.append(("blank", "", None))
+        rows.append(("back", "Back", None))
+    if include_instructions:
+        rows.append(("blank", "", None))
+        rows.append(("instructions", "Use ↑/↓ to move. Press Enter to select.", None))
+    return rows
+
+
+def _render_help_text(*, include_back: bool = False, include_instructions: bool = False) -> str:
+    lines: list[str] = []
+    for kind, primary, secondary in _help_rows(
+        include_back=include_back,
+        include_instructions=include_instructions,
+    ):
+        if kind == "blank":
+            lines.append("")
+        elif kind in {"title", "section"}:
+            lines.append(_heading(primary))
+        elif kind == "entry":
+            lines.append(f"  {_neutral_label(primary)}{_muted(f' - {secondary}')}")
+        elif kind == "back":
+            lines.append(_reverse(f"❯ {primary}"))
+        elif kind == "instructions":
+            lines.append(primary)
     return "\n".join(lines)
 
 
-def _show_help_text() -> None:
-    print()
-    print(_heading("Help"))
-    for section_title, entries in HELP_SECTIONS:
-        print()
-        print(_heading(section_title))
-        for command, description in entries:
-            print(f"  {command} - {description}")
-    print()
+def _help_fragments(*, include_back: bool = False, include_instructions: bool = False) -> list[tuple[str, str]]:
+    fragments: list[tuple[str, str]] = []
+    for kind, primary, secondary in _help_rows(
+        include_back=include_back,
+        include_instructions=include_instructions,
+    ):
+        if kind == "blank":
+            fragments.append(("", "\n"))
+        elif kind in {"title", "section"}:
+            fragments.append(("bold fg:#67d7ff", f"{primary}\n"))
+        elif kind == "entry":
+            fragments.append(("bold", f"  {primary}"))
+            fragments.append(("fg:#9a9a9a", f" - {secondary}\n"))
+        elif kind == "back":
+            fragments.append(("reverse", f"❯ {primary}\n"))
+        elif kind == "instructions":
+            fragments.append(("", primary))
+
+    return fragments
 
 
 def _option_key(option: tuple[str, ...]) -> str:
@@ -718,7 +790,7 @@ def _prompt_for_search_query() -> str | None:
     print("Press Enter on an empty query to return to the main menu.")
     print()
     try:
-        query = input("Search query: ").strip()
+        query = input(_accent("Search query: ")).strip()
     except (EOFError, KeyboardInterrupt):
         print("\nGoodbye.")
         return None
@@ -735,12 +807,7 @@ def _run_help_flow() -> str | None:
 
 def _run_help_flow_numeric() -> str | None:
     print()
-    print(_heading("Help"))
-    for section_title, entries in HELP_SECTIONS:
-        print()
-        print(_heading(section_title))
-        for command, description in entries:
-            print(f"  {command} - {description}")
+    print(_render_help_text())
     print()
     print(f"  {_accent('1.')} Back")
 
@@ -759,18 +826,7 @@ def _run_help_flow_interactive() -> str | None:
     result: str | None = None
 
     def get_text():
-        fragments: list[tuple[str, str]] = [
-            ("", _strip_ansi(_heading("Help")) + "\n\n"),
-        ]
-        for section_title, entries in HELP_SECTIONS:
-            fragments.append(("bold fg:#67d7ff", f"{section_title}\n"))
-            for command, description in entries:
-                fragments.append(("bold", f"  {command}"))
-                fragments.append(("fg:#9a9a9a", f" - {description}\n"))
-            fragments.append(("", "\n"))
-        fragments.append(("reverse", "❯ Back\n"))
-        fragments.append(("", "\nUse ↑/↓ to move. Press Enter to select."))
-        return fragments
+        return _help_fragments(include_back=True, include_instructions=True)
 
     kb = KeyBindings()
 
@@ -1063,7 +1119,9 @@ def cmd_search(args):
 
 def cmd_help(_args):
     """Print command and interactive help."""
-    _show_help_text()
+    print()
+    print(_render_help_text())
+    print()
 
 
 def main():

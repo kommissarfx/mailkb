@@ -25,6 +25,9 @@ You will be provided with a user's question and a set of retrieved email message
 - Return only the answer text. Do not include headings like "Answer:" or "Sources:".
 - Use plain text only. Do not use markdown emphasis such as **bold**.
 - Use citations sparingly and readably. Reuse a source label only when it adds clarity.
+- Place each citation immediately after the exact claim or sentence it supports.
+- Do not start the answer or a sentence with citations, and do not stack citations before any claim text.
+- Answer directly. Avoid generic lead-ins such as "Based on the provided email evidence".
 - Keep the answer concise and grounded in clearly attributable evidence from the provided bundle.
 """
 
