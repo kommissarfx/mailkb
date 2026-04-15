@@ -143,6 +143,10 @@ def _require_api_key() -> None:
         api_key_name = "ANTHROPIC_API_KEY"
         api_key = os.environ.get(api_key_name, "").strip()
         setup_hint = "https://console.anthropic.com/settings/keys"
+    elif provider == "llmapi":
+        api_key_name = "LLMAPI_API_KEY"
+        api_key = os.environ.get(api_key_name, "").strip()
+        setup_hint = "https://app.llmapi.ai/api-keys"
     else:
         api_key_name = "GEMINI_API_KEY"
         api_key = os.environ.get(api_key_name, "").strip()
@@ -172,7 +176,9 @@ def _is_invalid_api_key_error(error: Exception) -> bool:
     return (
         "api key not valid" in text
         or "invalid api key" in text
+        or "incorrect api key" in text
         or "authentication_error" in text
+        or "unauthorized" in text
         or "invalid x-api-key" in text
         or "credit balance is too low" in text
     )
@@ -182,6 +188,8 @@ def _get_provider_error_details() -> tuple[str, str]:
     provider = _get_provider()
     if provider == "claude":
         return ("ANTHROPIC_API_KEY", "https://console.anthropic.com/settings/keys")
+    if provider == "llmapi":
+        return ("LLMAPI_API_KEY", "https://app.llmapi.ai/api-keys")
     return ("GEMINI_API_KEY", "https://aistudio.google.com/apikey")
 
 
@@ -217,6 +225,8 @@ def _upsert_env_var(key: str, value: str) -> None:
 def _provider_config(provider: str) -> tuple[str, str, str]:
     if provider == "claude":
         return ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "claude-haiku-4-5")
+    if provider == "llmapi":
+        return ("LLMAPI_API_KEY", "LLMAPI_MODEL", "gemini-3-flash-preview")
     return ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-2.5-flash")
 
 
@@ -224,7 +234,7 @@ def _set_provider(provider: str) -> None:
     key_name, model_name, default_model = _provider_config(provider)
     _upsert_env_var("LLM_PROVIDER", provider)
     _upsert_env_var(model_name, os.environ.get(model_name, "").strip() or default_model)
-    print(_success(f"Provider set to {provider}."))
+    print(_success(f"Provider set to {_provider_label(provider)}."))
     print(f"Expected key: {key_name}")
 
 
@@ -272,6 +282,7 @@ def _recover_from_api_error() -> str:
                 ("new_key", "Enter a new key"),
                 ("switch_claude", "Switch to Claude"),
                 ("switch_gemini", "Switch to Gemini"),
+                ("switch_llmapi", "Switch to LLMAPI"),
                 ("menu", "Return to main menu"),
             ],
             echo_selection=False,
@@ -295,12 +306,19 @@ def _recover_from_api_error() -> str:
             if _enter_new_key_for_current_provider():
                 return _recover_after_provider_update()
             continue
+        if action == "switch_llmapi":
+            _set_provider("llmapi")
+            if _enter_new_key_for_current_provider():
+                return _recover_after_provider_update()
+            continue
 
 
 def _provider_label(provider: str | None = None) -> str:
     current = (provider or _get_provider()).strip().lower()
     if current == "claude":
         return "Claude"
+    if current == "llmapi":
+        return "LLMAPI"
     return "Gemini"
 
 
@@ -842,6 +860,7 @@ def _run_settings_flow() -> str:
                 ("key", "Change API key"),
                 ("claude", "Switch to Claude"),
                 ("gemini", "Switch to Gemini"),
+                ("llmapi", "Switch to LLMAPI"),
                 ("back", "Back"),
             ],
             echo_selection=False,
@@ -860,6 +879,10 @@ def _run_settings_flow() -> str:
             continue
         if action == "gemini":
             _set_provider("gemini")
+            _enter_new_key_for_current_provider()
+            continue
+        if action == "llmapi":
+            _set_provider("llmapi")
             _enter_new_key_for_current_provider()
             continue
 

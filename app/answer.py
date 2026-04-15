@@ -1,7 +1,10 @@
-"""Generate grounded answers and retrieval queries via Gemini or Claude."""
+"""Generate grounded answers and retrieval queries via Gemini, Claude, or LLMAPI."""
 
+import json
 import os
 import re
+import urllib.error
+import urllib.request
 
 SYSTEM_INSTRUCTION = """\
 You are an AI assistant for a corporate email knowledge base. Your task is to answer user questions based strictly on the provided email evidence.
@@ -87,6 +90,8 @@ _QUERY_NOISE_WORDS = {
     "who",
 }
 
+_LLMAPI_BASE_URL = "https://api.llmapi.ai/v1"
+
 
 def _dedupe_queries(candidates: list[str], max_queries: int) -> list[str]:
     ordered: list[str] = []
@@ -135,6 +140,16 @@ def _get_claude_client_and_model():
     return anthropic.Anthropic(), model
 
 
+def _get_llmapi_key_and_model() -> tuple[str, str]:
+    api_key = os.environ.get("LLMAPI_API_KEY", "").strip()
+    model = os.environ.get("LLMAPI_MODEL", "gemini-3-flash-preview").strip()
+    if not api_key:
+        raise RuntimeError("LLMAPI_API_KEY is not configured")
+    if not model:
+        model = "gemini-3-flash-preview"
+    return api_key, model
+
+
 def _extract_claude_text(response) -> str:
     parts: list[str] = []
     for block in response.content:
@@ -142,6 +157,92 @@ def _extract_claude_text(response) -> str:
         if text:
             parts.append(text)
     return "\n".join(parts).strip()
+
+
+def _flatten_llmapi_content(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, dict):
+        text = content.get("text")
+        if isinstance(text, str):
+            return text.strip()
+        return ""
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                text = item.strip()
+                if text:
+                    parts.append(text)
+                continue
+            if not isinstance(item, dict):
+                continue
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+                continue
+            if item.get("type") == "text":
+                value = item.get("value")
+                if isinstance(value, str) and value.strip():
+                    parts.append(value.strip())
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _extract_llmapi_text(response_json: dict) -> str:
+    choices = response_json.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+    message = first.get("message", {})
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content", "")
+    return _flatten_llmapi_content(content)
+
+
+def _llmapi_chat_completion(
+    messages: list[dict[str, str]],
+    temperature: float,
+    max_tokens: int | None = None,
+) -> str:
+    api_key, model = _get_llmapi_key_and_model()
+    payload: dict = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+
+    request = urllib.request.Request(
+        url=f"{_LLMAPI_BASE_URL}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as err:
+        details = err.read().decode("utf-8", errors="replace").strip()
+        message = details or err.reason
+        raise RuntimeError(f"LLMAPI request failed ({err.code}): {message}") from err
+    except urllib.error.URLError as err:
+        raise RuntimeError(f"LLMAPI connection failed: {err.reason}") from err
+
+    try:
+        response_json = json.loads(raw.decode("utf-8"))
+    except json.JSONDecodeError as err:
+        raise RuntimeError("LLMAPI returned non-JSON response") from err
+
+    return _extract_llmapi_text(response_json)
 
 
 def _generate_instruction_text(system_instruction: str, prompt: str, max_tokens: int = 256) -> str:
@@ -156,6 +257,15 @@ def _generate_instruction_text(system_instruction: str, prompt: str, max_tokens:
             messages=[{"role": "user", "content": prompt}],
         )
         return _extract_claude_text(response)
+    if provider == "llmapi":
+        return _llmapi_chat_completion(
+            messages=[
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.0,
+            max_tokens=max_tokens,
+        )
 
     from google.genai import types
 
@@ -354,7 +464,7 @@ def generate_answer(
     evidence: str,
     history: list[dict] | None = None,
 ) -> str:
-    """Send the question + evidence to the Gemini API and return the response.
+    """Send the question + evidence to the configured provider and return the response.
 
     Args:
         question: the user's current question.
@@ -382,6 +492,24 @@ def generate_answer(
             messages=messages,
         )
         return _extract_claude_text(response)
+    if provider == "llmapi":
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": SYSTEM_INSTRUCTION},
+        ]
+        if history:
+            for turn in history:
+                role = "user" if turn["role"] == "user" else "assistant"
+                messages.append({"role": role, "content": turn["text"]})
+        user_prompt = (
+            f"Question: {question}\n\n"
+            f"Evidence from the email archive:\n\n{evidence}"
+        )
+        messages.append({"role": "user", "content": user_prompt})
+        return _llmapi_chat_completion(
+            messages=messages,
+            temperature=0.2,
+            max_tokens=2048,
+        )
 
     from google.genai import types
 

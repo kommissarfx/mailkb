@@ -88,6 +88,7 @@ fi
 existing_provider="$(get_env_var "LLM_PROVIDER")"
 existing_anthropic_key="$(get_env_var "ANTHROPIC_API_KEY")"
 existing_gemini_key="$(get_env_var "GEMINI_API_KEY")"
+existing_llmapi_key="$(get_env_var "LLMAPI_API_KEY")"
 
 provider=""
 key_name=""
@@ -110,6 +111,13 @@ elif [ "$existing_provider" = "gemini" ] && [ -n "$existing_gemini_key" ]; then
     default_model="gemini-2.5-flash"
     key_url="https://aistudio.google.com/apikey"
     skip_provider_prompt="true"
+elif [ "$existing_provider" = "llmapi" ] && [ -n "$existing_llmapi_key" ]; then
+    provider="llmapi"
+    key_name="LLMAPI_API_KEY"
+    model_name="LLMAPI_MODEL"
+    default_model="gemini-3-flash-preview"
+    key_url="https://app.llmapi.ai/api-keys"
+    skip_provider_prompt="true"
 elif [ -z "$existing_provider" ] && [ -n "$existing_anthropic_key" ] && [ -z "$existing_gemini_key" ]; then
     provider="claude"
     key_name="ANTHROPIC_API_KEY"
@@ -124,6 +132,13 @@ elif [ -z "$existing_provider" ] && [ -n "$existing_gemini_key" ] && [ -z "$exis
     default_model="gemini-2.5-flash"
     key_url="https://aistudio.google.com/apikey"
     skip_provider_prompt="true"
+elif [ -z "$existing_provider" ] && [ -n "$existing_llmapi_key" ] && [ -z "$existing_anthropic_key" ] && [ -z "$existing_gemini_key" ]; then
+    provider="llmapi"
+    key_name="LLMAPI_API_KEY"
+    model_name="LLMAPI_MODEL"
+    default_model="gemini-3-flash-preview"
+    key_url="https://app.llmapi.ai/api-keys"
+    skip_provider_prompt="true"
 fi
 
 if [ "$skip_provider_prompt" = "true" ]; then
@@ -134,7 +149,8 @@ else
     echo "Select model provider:"
     echo "  1) Claude (Anthropic)"
     echo "  2) Gemini (Google)"
-    read -r -p "Choose provider [1/2] (default 1): " provider_choice
+    echo "  3) LLMAPI (Gemini via LLMAPI)"
+    read -r -p "Choose provider [1/2/3] (default 1): " provider_choice
 
     if [ "$provider_choice" = "2" ]; then
         provider="gemini"
@@ -142,6 +158,12 @@ else
         model_name="GEMINI_MODEL"
         default_model="gemini-2.5-flash"
         key_url="https://aistudio.google.com/apikey"
+    elif [ "$provider_choice" = "3" ]; then
+        provider="llmapi"
+        key_name="LLMAPI_API_KEY"
+        model_name="LLMAPI_MODEL"
+        default_model="gemini-3-flash-preview"
+        key_url="https://app.llmapi.ai/api-keys"
     else
         provider="claude"
         key_name="ANTHROPIC_API_KEY"

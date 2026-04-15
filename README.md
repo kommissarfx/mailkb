@@ -1,6 +1,6 @@
 # Gmail .mbox AI Q&A Knowledge Base
 
-A local CLI tool that ingests a Gmail Takeout `.mbox` export, indexes it with SQLite FTS5, and answers natural-language questions with source citations using Gemini or Claude.
+A local CLI tool that ingests a Gmail Takeout `.mbox` export, indexes it with SQLite FTS5, and answers natural-language questions with source citations using Claude, native Gemini, or LLMAPI.
 
 ## Quick Start
 
@@ -10,7 +10,7 @@ git clone https://github.com/kommissarfx/mailkb.git
 cd mailkb
 bash setup.sh
 
-# 2) During setup, choose provider (Claude/Gemini) and paste the matching API key when prompted
+# 2) During setup, choose provider (Claude/Gemini/LLMAPI) and paste the matching API key when prompted
 # setup.sh writes values directly to .env for you
 
 # 3) Open a new terminal and launch the app
@@ -72,7 +72,7 @@ It then shows a `Results` heading and the matching emails without calling the mo
 `LLM Provider` is available directly from the main menu, where you can:
 
 - change the current API key
-- switch between Claude and Gemini
+- switch between Claude, Gemini, and LLMAPI
 - persist the changes into `.env`
 
 ### 2) `ingest`
@@ -156,7 +156,7 @@ These fields support cleaner citations and stronger thread-relationship context 
 - **SQLite + FTS5**: best fit for a small mailbox corpus; no external infrastructure.
 - **Interactive CLI over web UI**: keeps focus on retrieval quality while making the app easier to launch and use live.
 - **Arrow-key terminal menus**: implemented with `prompt_toolkit` for a cleaner interactive flow without building a full TUI framework.
-- **Model provider**: supports Gemini and Claude; default `.env.example` is set to Claude Haiku 4.5.
+- **Model provider**: supports Claude, native Gemini, and LLMAPI; default `.env.example` is set to Claude Haiku 4.5.
 - **Parser artifact handling**: skips malformed `.mbox` records caused by stray `From ` boundaries.
 - **Local source rendering**: the app renders compact source cards itself, formats dates as `YYYY-MM-DD HH:MM`, and reveals full letters only on demand.
 
@@ -164,11 +164,16 @@ These fields support cleaner citations and stronger thread-relationship context 
 
 | Variable | Required | Description |
 |---|---|---|
-| `LLM_PROVIDER` | No | `claude` or `gemini` (defaults to `gemini` if unset) |
+| `LLM_PROVIDER` | No | `claude`, `gemini`, or `llmapi` (defaults to `gemini` if unset) |
 | `ANTHROPIC_API_KEY` | Yes for Claude | API key from Anthropic Console |
 | `ANTHROPIC_MODEL` | No | Claude model alias or snapshot (`claude-haiku-4-5` by default) |
-| `GEMINI_API_KEY` | Yes for Gemini | API key from Google AI Studio |
-| `GEMINI_MODEL` | No | Gemini model name (optional override) |
+| `GEMINI_API_KEY` | Yes for native Gemini | API key from Google AI Studio |
+| `GEMINI_MODEL` | No | Native Gemini model name (optional override) |
+| `LLMAPI_API_KEY` | Yes for LLMAPI | API key from LLMAPI ([app.llmapi.ai/api-keys](https://app.llmapi.ai/api-keys)) |
+| `LLMAPI_MODEL` | No | LLMAPI model name (`gemini-3-flash-preview` by default) |
+
+Notes:
+Native Gemini and LLMAPI can both target Gemini-family models, but they use different providers and different API keys (`GEMINI_API_KEY` vs `LLMAPI_API_KEY`).
 
 ## Run Without Install (optional)
 
