@@ -86,7 +86,7 @@ def _style(text: str, code: str) -> str:
 
 
 def _heading(text: str) -> str:
-    return _style(text, "1;36")
+    return _style(text, "1;38;2;23;92;211")
 
 
 def _success(text: str) -> str:
@@ -237,8 +237,8 @@ def _is_invalid_api_key_error(error: Exception) -> bool:
     )
 
 
-def _get_provider_error_details() -> tuple[str, str]:
-    provider = _get_provider()
+def _get_provider_error_details(provider: str | None = None) -> tuple[str, str]:
+    provider = _normalize_provider(provider or _get_provider()) or "gemini"
     if provider == "claude":
         return ("ANTHROPIC_API_KEY", "https://console.anthropic.com/settings/keys")
     if provider == "llmapi":
@@ -912,17 +912,19 @@ def _run_search_flow(conn) -> None:
 
 def _run_settings_flow() -> str:
     while True:
+        current_provider = _normalize_provider(_get_provider()) or "gemini"
         provider = _provider_label()
+        options: list[tuple[str, str]] = [("key", "Change API key")]
+        for provider_key, label in PROVIDER_CHOICES:
+            if provider_key == current_provider:
+                continue
+            options.append((provider_key, f"Switch to {label}"))
+        options.append(("back", "Back"))
+
         action = _choose_option(
             "LLM Provider",
             f"Current provider: {provider}",
-            [
-                ("key", "Change API key"),
-                ("claude", "Switch to Claude"),
-                ("gemini", "Switch to Gemini"),
-                ("llmapi", "Switch to LLMAPI"),
-                ("back", "Back"),
-            ],
+            options,
             echo_selection=False,
         )
 
@@ -931,18 +933,14 @@ def _run_settings_flow() -> str:
         if action == "back":
             return "back"
         if action == "key":
+            _, setup_hint = _get_provider_error_details(current_provider)
+            print(f"Get your key: {setup_hint}")
             _enter_new_key_for_current_provider()
             continue
-        if action == "claude":
-            _set_provider("claude")
-            _enter_new_key_for_current_provider()
-            continue
-        if action == "gemini":
-            _set_provider("gemini")
-            _enter_new_key_for_current_provider()
-            continue
-        if action == "llmapi":
-            _set_provider("llmapi")
+        if action in {choice[0] for choice in PROVIDER_CHOICES}:
+            _set_provider(action)
+            _, setup_hint = _get_provider_error_details(action)
+            print(f"Get your key: {setup_hint}")
             _enter_new_key_for_current_provider()
             continue
 
