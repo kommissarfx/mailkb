@@ -70,6 +70,52 @@ get_env_var() {
     grep -E "^${key}=" .env | head -n 1 | cut -d '=' -f 2-
 }
 
+choose_provider_with_arrows() {
+    local options=("Claude (Anthropic)" "Gemini (Google)" "LLMAPI")
+    local selected=0
+    local count="${#options[@]}"
+    local key=""
+
+    echo ""
+    echo "Select model provider (use ↑/↓ and Enter):"
+
+    while true; do
+        for i in "${!options[@]}"; do
+            if [ "$i" -eq "$selected" ]; then
+                printf "  > %s\n" "${options[$i]}"
+            else
+                printf "    %s\n" "${options[$i]}"
+            fi
+        done
+
+        IFS= read -r -s -n 1 key
+        if [ "$key" = $'\x1b' ]; then
+            IFS= read -r -s -n 2 key
+            key=$'\x1b'"$key"
+        fi
+
+        case "$key" in
+            $'\x1b[A')
+                selected=$(( (selected - 1 + count) % count ))
+                ;;
+            $'\x1b[B')
+                selected=$(( (selected + 1) % count ))
+                ;;
+            "")
+                break
+                ;;
+            "1"|"2"|"3")
+                selected=$((key - 1))
+                break
+                ;;
+        esac
+
+        printf "\033[%dA" "$count"
+    done
+
+    echo "$selected"
+}
+
 is_real_key() {
     local value="$1"
     [ -n "$value" ] || return 1
@@ -163,20 +209,30 @@ if [ "$skip_provider_prompt" = "true" ]; then
     echo ""
     echo "Keeping existing provider from .env: $provider"
 else
-    echo ""
-    echo "Select model provider:"
-    echo "  1) Claude (Anthropic)"
-    echo "  2) Gemini (Google)"
-    echo "  3) LLMAPI (Gemini via LLMAPI)"
-    read -r -p "Choose provider [1/2/3] (default 1): " provider_choice
+    provider_choice="0"
+    if [ -t 0 ]; then
+        provider_choice="$(choose_provider_with_arrows)"
+    else
+        echo ""
+        echo "Select model provider:"
+        echo "  1) Claude (Anthropic)"
+        echo "  2) Gemini (Google)"
+        echo "  3) LLMAPI"
+        read -r -p "Choose provider [1/2/3] (default 1): " provider_choice_num
+        if [ "$provider_choice_num" = "2" ]; then
+            provider_choice="1"
+        elif [ "$provider_choice_num" = "3" ]; then
+            provider_choice="2"
+        fi
+    fi
 
-    if [ "$provider_choice" = "2" ]; then
+    if [ "$provider_choice" = "1" ]; then
         provider="gemini"
         key_name="GEMINI_API_KEY"
         model_name="GEMINI_MODEL"
         default_model="gemini-2.5-flash"
         key_url="https://aistudio.google.com/apikey"
-    elif [ "$provider_choice" = "3" ]; then
+    elif [ "$provider_choice" = "2" ]; then
         provider="llmapi"
         key_name="LLMAPI_API_KEY"
         model_name="LLMAPI_MODEL"
@@ -204,11 +260,20 @@ if [ "$skip_provider_prompt" = "true" ] && [ "$has_existing_key" = "true" ]; the
     echo "Keeping existing ${key_name}"
 else
     echo ""
+    provider_label=""
+    case "$key_name" in
+        ANTHROPIC_API_KEY) provider_label="Anthropic" ;;
+        GEMINI_API_KEY) provider_label="Gemini" ;;
+        LLMAPI_API_KEY) provider_label="LLMAPI" ;;
+        *) provider_label="$key_name" ;;
+    esac
+    echo "Get your key: $key_url"
+
     if [ "$has_existing_key" = "true" ]; then
-        read -r -s -p "${key_name} already exists. Enter new key or press Enter to keep current: " provider_key
+        read -r -s -p "${key_name} already exists. Enter new ${provider_label} API key or press Enter to keep current: " provider_key
         echo ""
     else
-        read -r -s -p "Enter ${key_name}: " provider_key
+        read -r -s -p "Enter ${provider_label} API key: " provider_key
         echo ""
     fi
 
@@ -218,7 +283,7 @@ else
     elif [ "$has_existing_key" = "true" ]; then
         echo "Keeping existing ${key_name}"
     else
-        echo "No ${key_name} provided. You can add it later in .env"
+        echo "No ${key_name} provided. You can add it later in .env or in the LLM Provider section after running mailkb"
     fi
 fi
 
