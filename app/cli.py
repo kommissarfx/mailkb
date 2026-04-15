@@ -7,6 +7,11 @@ import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
+from prompt_toolkit.application import Application
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import Layout
+from prompt_toolkit.layout.containers import HSplit, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
 
 from app.db import connect
 from app.parse_mbox import parse
@@ -34,6 +39,7 @@ MAX_RETRIEVAL_ROUNDS = 3
 INITIAL_QUERY_LIMIT = 5
 RETRY_QUERY_LIMIT = 3
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+CAN_USE_INTERACTIVE_MENUS = sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def _style(text: str, code: str) -> str:
@@ -64,6 +70,21 @@ def _muted(text: str) -> str:
 
 def _accent(text: str) -> str:
     return _style(text, "1;34")
+
+
+def _strip_ansi(text: str) -> str:
+    cleaned = []
+    in_escape = False
+    for char in text:
+        if char == "\033":
+            in_escape = True
+            continue
+        if in_escape:
+            if char == "m":
+                in_escape = False
+            continue
+        cleaned.append(char)
+    return "".join(cleaned)
 
 
 def _get_provider() -> str:
@@ -225,6 +246,13 @@ def _recover_from_api_error() -> str:
             return "retry"
 
 
+def _provider_label(provider: str | None = None) -> str:
+    current = (provider or _get_provider()).strip().lower()
+    if current == "claude":
+        return "Claude"
+    return "Gemini"
+
+
 def _merge_hits(existing_hits: list[dict], new_hits: list[dict]) -> list[dict]:
     merged: list[dict] = []
     seen_message_ids: set[str] = set()
@@ -334,7 +362,7 @@ def cmd_ingest(args):
     summary = mailbox_summary(conn)
     conn.close()
 
-    print(f"Imported mailbox into {DEFAULT_DB_PATH}")
+    print(_success(f"Imported mailbox into {DEFAULT_DB_PATH}"))
     print(f"Messages: {summary['messages']}")
     print(f"Threads: {summary['threads']}")
     print(f"Date range: {summary['min_date']} to {summary['max_date']}")
@@ -343,23 +371,45 @@ def cmd_ingest(args):
     print(f"Skipped parser artifacts: {parser_stats['parser_artifacts']}")
 
 
-def _show_help() -> None:
+def _help_text() -> str:
+    return "\n".join(
+        [
+            "Command-line mode",
+            "  mailkb Open the interactive app",
+            '  mailkb ask "question"',
+            '  mailkb search "query"',
+            "  mailkb help",
+            "",
+            "Interactive mode",
+            "  Ask. Email Q&A in natural language",
+            "  Search. Look up letters by keyword",
+            "  Help. List available commands and settings",
+            "  Exit. Close the app",
+        ]
+    )
+
+
+def _show_help_text() -> None:
     print()
-    print(_heading("mailkb commands"))
-    print("  mailkb          Open the interactive app")
-    print('  mailkb ask "question"')
-    print('  mailkb search "query"')
-    print('  mailkb ingest "<path-to-mbox>"')
-    print()
-    print(_heading("Inside the app"))
-    print("  1. Ask a question")
-    print("  2. Show full source letters after an answer")
-    print("  3. Return to the main menu")
-    print("  4. Exit")
+    print(_heading("mailkb help"))
+    for line in _help_text().splitlines():
+        if not line:
+            print()
+            continue
+        if line in {"Command-line mode", "Interactive mode"}:
+            print(_heading(line))
+        else:
+            print(f"  {line}" if not line.startswith("  ") else line)
     print()
 
 
 def _choose_option(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
+    if CAN_USE_INTERACTIVE_MENUS:
+        return _choose_option_interactive(title, text, options)
+    return _choose_option_numeric(title, text, options)
+
+
+def _choose_option_numeric(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
     print()
     print(_heading(title))
     print(_muted(text))
@@ -384,6 +434,71 @@ def _choose_option(title: str, text: str, options: list[tuple[str, str]]) -> str
             print(_success(f"Selected: {selected_label}"))
             return selected_key
         print(_warning("That option is not available."))
+
+
+def _choose_option_interactive(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
+    selected_index = 0
+    result: str | None = None
+
+    def get_text():
+        fragments: list[tuple[str, str]] = [
+            ("", _strip_ansi(_heading(title)) + "\n"),
+            ("", _strip_ansi(_muted(text)) + "\n\n"),
+        ]
+        for index, (_, label) in enumerate(options):
+            cursor = "❯ " if index == selected_index else "  "
+            style = "reverse" if index == selected_index else ""
+            fragments.append((style, f"{cursor}{label}\n"))
+        fragments.append(("", "\nUse ↑/↓ to move. Press Enter to select."))
+        return fragments
+
+    kb = KeyBindings()
+
+    @kb.add("up")
+    def _go_up(event):
+        nonlocal selected_index
+        selected_index = (selected_index - 1) % len(options)
+
+    @kb.add("down")
+    def _go_down(event):
+        nonlocal selected_index
+        selected_index = (selected_index + 1) % len(options)
+
+    @kb.add("enter")
+    def _accept(event):
+        nonlocal result
+        result = options[selected_index][0]
+        event.app.exit()
+
+    @kb.add("c-c")
+    @kb.add("c-d")
+    def _cancel(event):
+        event.app.exit()
+
+    root = HSplit(
+        [
+            Window(
+                content=FormattedTextControl(get_text),
+                always_hide_cursor=True,
+            )
+        ]
+    )
+
+    app = Application(
+        layout=Layout(root),
+        key_bindings=kb,
+        full_screen=False,
+        mouse_support=False,
+    )
+    app.run()
+
+    if result is None:
+        print("\nGoodbye.")
+        return None
+
+    selected_label = next(label for key, label in options if key == result)
+    print(_success(f"Selected: {selected_label}"))
+    return result
 
 
 def _prompt_for_question() -> str | None:
@@ -445,8 +560,124 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] |
     return hits, rendered_output, source_numbers
 
 
+def _prompt_for_search_query() -> str | None:
+    try:
+        query = input(f"{_accent('Search query: ')}").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nGoodbye.")
+        return None
+    return query
+
+
+def _run_search_flow(conn) -> None:
+    while True:
+        query = _prompt_for_search_query()
+        if query is None:
+            return
+        if not query:
+            continue
+
+        hits = search(conn, query)
+        if not hits:
+            print()
+            print(_warning("No relevant messages found."))
+            print()
+        else:
+            print()
+            print(_heading("Search results"))
+            print(format_evidence(hits))
+            print()
+
+        while True:
+            action = _choose_option(
+                "Search",
+                "Choose what to do next:",
+                [
+                    ("letters", "Show full letters"),
+                    ("search", "Run a new search"),
+                    ("menu", "Return to menu"),
+                    ("exit", "Exit"),
+                ],
+            )
+            if action in (None, "exit"):
+                print("Goodbye.")
+                raise SystemExit(0)
+            if action == "search":
+                break
+            if action == "menu":
+                return
+            if action == "letters":
+                if not hits:
+                    print(_warning("There are no letters to show for this search."))
+                    continue
+                source_numbers = list(range(1, len(hits) + 1))
+                full_letters = render_sources(hits, source_numbers, full_letters=True)
+                if full_letters:
+                    print()
+                    print(_heading("Full letters"))
+                    print(full_letters)
+                    print()
+
+
+def _run_settings_flow() -> str:
+    while True:
+        provider = _provider_label()
+        action = _choose_option(
+            "Settings",
+            f"Current provider: {provider}",
+            [
+                ("key", f"Change {_provider_label()} API key"),
+                ("claude", "Switch provider to Claude"),
+                ("gemini", "Switch provider to Gemini"),
+                ("back", "Back"),
+                ("exit", "Exit"),
+            ],
+        )
+
+        if action in (None, "exit"):
+            return "exit"
+        if action == "back":
+            return "back"
+        if action == "key":
+            _enter_new_key_for_current_provider()
+            continue
+        if action == "claude":
+            _set_provider("claude")
+            _enter_new_key_for_current_provider()
+            continue
+        if action == "gemini":
+            _set_provider("gemini")
+            _enter_new_key_for_current_provider()
+            continue
+
+
+def _run_help_flow() -> None:
+    while True:
+        _show_help_text()
+        action = _choose_option(
+            "Help",
+            "Choose what to do next:",
+            [
+                ("settings", "Settings / change provider key"),
+                ("back", "Return to menu"),
+                ("exit", "Exit"),
+            ],
+        )
+        if action in (None, "exit"):
+            print("Goodbye.")
+            raise SystemExit(0)
+        if action == "back":
+            return
+        if action == "settings":
+            result = _run_settings_flow()
+            if result == "exit":
+                print("Goodbye.")
+                raise SystemExit(0)
+
+
 def _run_question_flow(conn) -> None:
     while True:
+        _require_api_key()
         question = _prompt_for_question()
         if question is None:
             return
@@ -494,12 +725,12 @@ def _run_question_flow(conn) -> None:
                 full_letters = render_sources(hits, source_numbers, full_letters=True)
                 if full_letters:
                     print()
-                    print("Full source letters")
+                    print(_heading("Full source letters"))
                     print(full_letters)
                     print()
                 continue
             if action == "help":
-                _show_help()
+                _run_help_flow()
                 continue
             if action == "menu":
                 return
@@ -515,12 +746,16 @@ def _interactive_app() -> None:
         )
         sys.exit(1)
 
-    _require_api_key()
     conn = connect(DEFAULT_DB_PATH)
 
     print()
     print(_heading("mailkb"))
-    print(_muted("A local Gmail knowledge base for the assignment mailbox."))
+    print(
+        _muted(
+            "AI-powered inbox knowledge base.\n"
+            "Ask a question about your emails in natural language and receive an accurate, cited answer."
+        )
+    )
     print()
 
     try:
@@ -529,7 +764,8 @@ def _interactive_app() -> None:
                 "mailkb",
                 "Choose an action:",
                 [
-                    ("ask", "Ask a question"),
+                    ("ask", "Ask"),
+                    ("search", "Search"),
                     ("help", "Help"),
                     ("exit", "Exit"),
                 ],
@@ -539,10 +775,13 @@ def _interactive_app() -> None:
                 print("Goodbye.")
                 return
             if action == "help":
-                _show_help()
+                _run_help_flow()
                 continue
             if action == "ask":
                 _run_question_flow(conn)
+                continue
+            if action == "search":
+                _run_search_flow(conn)
     finally:
         conn.close()
 
@@ -562,7 +801,10 @@ def cmd_ask(args):
 
     conn = connect(DEFAULT_DB_PATH)
     try:
-        result = _answer_question(conn, args.question)
+        try:
+            result = _answer_question(conn, args.question)
+        except Exception:
+            sys.exit(1)
     finally:
         conn.close()
 
@@ -593,6 +835,11 @@ def cmd_search(args):
     print(format_evidence(hits))
 
 
+def cmd_help(_args):
+    """Print command and interactive help."""
+    _show_help_text()
+
+
 def main():
     load_dotenv(dotenv_path=ENV_FILE_PATH)
 
@@ -603,7 +850,7 @@ def main():
     sub = parser.add_subparsers(dest="command")
 
     # --- ingest ---
-    p_ingest = sub.add_parser("ingest", help="Parse and load an .mbox file")
+    p_ingest = sub.add_parser("ingest", help=argparse.SUPPRESS)
     p_ingest.add_argument("mbox_path", help="Path to .mbox file")
 
     # --- ask ---
@@ -613,6 +860,9 @@ def main():
     # --- search ---
     p_search = sub.add_parser("search", help="Inspect retrieved evidence without LLM generation")
     p_search.add_argument("query", help="Search query")
+
+    # --- help ---
+    sub.add_parser("help", help="Show CLI and interactive help")
 
     args = parser.parse_args()
 
@@ -624,6 +874,8 @@ def main():
         cmd_ask(args)
     elif args.command == "search":
         cmd_search(args)
+    elif args.command == "help":
+        cmd_help(args)
 
 
 if __name__ == "__main__":

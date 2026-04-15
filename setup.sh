@@ -31,7 +31,7 @@ install_launcher() {
 exec "$(pwd)/.venv/bin/mailkb" "\$@"
 EOF
     chmod +x "$launcher_path"
-    echo "Installed launcher: $launcher_path"
+    echo "✔ Installed launcher into: $launcher_path"
 
     case ":$PATH:" in
         *":$launcher_dir:"*) ;;
@@ -139,11 +139,4 @@ echo ""
 install_launcher
 
 echo ""
-echo "Setup complete."
-echo ""
-echo "You can now open a new terminal and run:"
-echo "  mailkb"
-echo ""
-echo "Other commands:"
-echo "  mailkb ask \"What CRM did the team choose?\""
-echo "  mailkb search \"ssl certificate\""
+echo "Setup complete! Run mailkb to get started"

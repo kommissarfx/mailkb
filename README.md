@@ -29,19 +29,37 @@ The CLI is intentionally minimal and tuned for this assignment mailbox.
 mailkb
 ```
 
-Opens the interactive app with a simple numbered menu:
+Opens the interactive app with arrow-key menus:
 
-- Ask a question
+- Ask
+- Search
 - Help
 - Exit
 
-After each answer, the app lets you choose the next step by number:
+The welcome screen describes the app as:
+
+> AI-powered inbox knowledge base. Ask a question about your emails in natural language and receive an accurate, cited answer.
+
+After each answer, the app lets you:
 
 - Ask a new question
 - Show full source letters
 - Return to menu
 - Help
 - Exit
+
+The `Search` screen is a read-only evidence browser. It shows retrieved messages without calling the model, then lets you:
+
+- Show full letters
+- Run a new search
+- Return to menu
+- Exit
+
+`Help` includes the command reference plus a `Settings / change provider key` entry where you can:
+
+- replace the current provider API key
+- switch between Claude and Gemini
+- persist the changes into `.env`
 
 ### 2) `ingest`
 
@@ -77,6 +95,21 @@ mailkb search "<query>"
 
 Evidence-inspection command. Shows retrieved email evidence without calling the model.
 
+### 5) `help`
+
+```bash
+mailkb help
+```
+
+Prints the command-line and interactive-mode reference.
+
+`ingest` is intentionally not part of the normal user workflow. The bundled mailbox is imported during `setup.sh`, so after installation the expected interface is just:
+
+- `mailkb`
+- `mailkb ask "..."`
+- `mailkb search "..."`
+- `mailkb help`
+
 ## Retrieval Policy
 
 Answer generation uses an iterative lexical retrieval loop tuned for natural-language questions:
@@ -103,6 +136,7 @@ These fields support cleaner citations and stronger thread-relationship context 
 
 - **SQLite + FTS5**: best fit for a small mailbox corpus; no external infrastructure.
 - **Interactive CLI over web UI**: keeps focus on retrieval quality while making the app easier to launch and use live.
+- **Arrow-key terminal menus**: implemented with `prompt_toolkit` for a cleaner interactive flow without building a full TUI framework.
 - **Model provider**: supports Gemini and Claude; default `.env.example` is set to Claude Haiku 4.5.
 - **Parser artifact handling**: skips malformed `.mbox` records caused by stray `From ` boundaries.
 - **Local source rendering**: the app renders compact source cards itself, formats dates as `YYYY-MM-DD HH:MM`, and reveals full letters only on demand.

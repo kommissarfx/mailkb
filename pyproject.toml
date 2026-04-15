@@ -11,6 +11,7 @@ requires-python = ">=3.10"
 dependencies = [
   "anthropic>=0.68.0",
   "google-genai>=1.0.0",
+  "prompt_toolkit>=3.0.43",
   "python-dotenv>=1.0.0",
 ]
 
