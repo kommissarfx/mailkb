@@ -2,6 +2,7 @@
 set -e
 
 echo "Setting up mailkb..."
+echo "Welcome! You can change provider later in mailkb -> LLM Provider."
 
 # 1. Check Python version (3.10+ required)
 PYTHON_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
@@ -76,15 +77,15 @@ choose_provider_with_arrows() {
     local count="${#options[@]}"
     local key=""
 
-    echo ""
-    echo "Select model provider (use ↑/↓ and Enter):"
+    echo "" >&2
+    echo "Select model provider (use ↑/↓ and Enter):" >&2
 
     while true; do
         for i in "${!options[@]}"; do
             if [ "$i" -eq "$selected" ]; then
-                printf "  > %s\n" "${options[$i]}"
+                printf "  > %s\n" "${options[$i]}" >&2
             else
-                printf "    %s\n" "${options[$i]}"
+                printf "    %s\n" "${options[$i]}" >&2
             fi
         done
 
@@ -110,7 +111,7 @@ choose_provider_with_arrows() {
                 ;;
         esac
 
-        printf "\033[%dA" "$count"
+        printf "\033[%dA" "$count" >&2
     done
 
     echo "$selected"
