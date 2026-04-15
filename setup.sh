@@ -2,7 +2,9 @@
 set -e
 
 echo "Setting up mailkb..."
-echo "Welcome! You can change provider later in mailkb -> LLM Provider."
+echo ""
+echo "mailkb turns your inbox into an AI-assisted knowledge base. Ask questions in natural language and get cited answers."
+echo "Add your LLM provider API key to get started."
 
 # 1. Check Python version (3.10+ required)
 PYTHON_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
@@ -72,7 +74,7 @@ get_env_var() {
 }
 
 choose_provider_with_arrows() {
-    local options=("Claude (Anthropic)" "Gemini (Google)" "LLMAPI")
+    local options=("Claude (Anthropic)" "Gemini (Google)" "LLMAPI" "Add later (mailkb -> LLM Provider)")
     local selected=0
     local count="${#options[@]}"
     local key=""
@@ -105,7 +107,7 @@ choose_provider_with_arrows() {
             "")
                 break
                 ;;
-            "1"|"2"|"3")
+            "1"|"2"|"3"|"4")
                 selected=$((key - 1))
                 break
                 ;;
@@ -219,11 +221,14 @@ else
         echo "  1) Claude (Anthropic)"
         echo "  2) Gemini (Google)"
         echo "  3) LLMAPI"
-        read -r -p "Choose provider [1/2/3] (default 1): " provider_choice_num
+        echo "  4) Add later (mailkb -> LLM Provider)"
+        read -r -p "Choose provider [1/2/3/4] (default 1): " provider_choice_num
         if [ "$provider_choice_num" = "2" ]; then
             provider_choice="1"
         elif [ "$provider_choice_num" = "3" ]; then
             provider_choice="2"
+        elif [ "$provider_choice_num" = "4" ]; then
+            provider_choice="3"
         fi
     fi
 
@@ -239,6 +244,9 @@ else
         model_name="LLMAPI_MODEL"
         default_model="gemini-3-flash-preview"
         key_url="https://app.llmapi.ai/api-keys"
+    elif [ "$provider_choice" = "3" ]; then
+        echo ""
+        echo "Skipping provider setup for now."
     else
         provider="claude"
         key_name="ANTHROPIC_API_KEY"
@@ -248,8 +256,10 @@ else
     fi
 fi
 
-upsert_env_var "LLM_PROVIDER" "$provider"
-upsert_env_var "$model_name" "$default_model"
+if [ -n "$provider" ] && [ -n "$model_name" ]; then
+    upsert_env_var "LLM_PROVIDER" "$provider"
+    upsert_env_var "$model_name" "$default_model"
+fi
 
 existing_key="$(get_env_var "$key_name")"
 has_existing_key="false"
@@ -257,7 +267,9 @@ if is_real_key "$existing_key"; then
     has_existing_key="true"
 fi
 
-if [ "$skip_provider_prompt" = "true" ] && [ "$has_existing_key" = "true" ]; then
+if [ -z "$key_name" ]; then
+    :
+elif [ "$skip_provider_prompt" = "true" ] && [ "$has_existing_key" = "true" ]; then
     echo "Keeping existing ${key_name}"
 else
     echo ""
@@ -288,7 +300,9 @@ else
     fi
 fi
 
-echo "Key source: $key_url"
+if [ -n "$key_url" ]; then
+    echo "Key source: $key_url"
+fi
 
 # 5. Ingest the mailbox (no API key needed for this step)
 MBOX="Takeout/Mail/All mail Including Spam and Trash.mbox"
