@@ -112,6 +112,24 @@ def render_sources(hits: list[dict], source_numbers: list[int], *, full_letters:
     return separator.join(parts)
 
 
+def render_source_bodies(hits: list[dict], source_numbers: list[int]) -> str:
+    """Render only email bodies so ask-mode can expand sources without duplicating cards."""
+    if not hits or not source_numbers:
+        return ""
+
+    parts: list[str] = []
+    for display_number, hit_index in enumerate(source_numbers, start=1):
+        hit = hits[hit_index - 1]
+        lines = [
+            f"[{display_number}]",
+            hit["body_text"].strip(),
+        ]
+        parts.append("\n".join(lines).strip())
+
+    separator = "\n" + ("-" * 72) + "\n"
+    return separator.join(parts)
+
+
 def render_search_results(hits: list[dict]) -> str:
     """Render lightweight search results without answer-mode citation wording."""
     if not hits:

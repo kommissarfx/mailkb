@@ -21,6 +21,7 @@ from app.rendering import (
     dedupe_inline_citations,
     ensure_at_least_one_citation,
     renumber_citations,
+    render_source_bodies,
     render_search_results,
     render_sources,
 )
@@ -71,6 +72,14 @@ def _muted(text: str) -> str:
 
 def _accent(text: str) -> str:
     return _style(text, "1;34")
+
+
+def _answer_label(text: str) -> str:
+    return _style(text, "1;32")
+
+
+def _thinking_label(text: str) -> str:
+    return _style(text, "1;36")
 
 
 def _strip_ansi(text: str) -> str:
@@ -208,12 +217,27 @@ def _prompt_for_secret(label: str) -> str | None:
     return value
 
 
-def _enter_new_key_for_current_provider() -> None:
+def _enter_new_key_for_current_provider() -> bool:
     key_name, _, _ = _provider_config(_get_provider())
     value = _prompt_for_secret(key_name)
     if value:
         _upsert_env_var(key_name, value)
         print(_success(f"Saved {key_name} to {ENV_FILE_PATH}"))
+        return True
+    return False
+
+
+def _recover_after_provider_update() -> str:
+    return _choose_option(
+        "Connection updated",
+        "Choose what to do next:",
+        [
+            ("retry", "Resend the question"),
+            ("ask", "Ask new question"),
+            ("menu", "Return to menu"),
+            ("exit", "Exit"),
+        ],
+    ) or "exit"
 
 
 def _recover_from_api_error() -> str:
@@ -235,16 +259,19 @@ def _recover_from_api_error() -> str:
         if action == "menu":
             return "menu"
         if action == "new_key":
-            _enter_new_key_for_current_provider()
-            return "retry"
+            if _enter_new_key_for_current_provider():
+                return _recover_after_provider_update()
+            continue
         if action == "switch_claude":
             _set_provider("claude")
-            _enter_new_key_for_current_provider()
-            return "retry"
+            if _enter_new_key_for_current_provider():
+                return _recover_after_provider_update()
+            continue
         if action == "switch_gemini":
             _set_provider("gemini")
-            _enter_new_key_for_current_provider()
-            return "retry"
+            if _enter_new_key_for_current_provider():
+                return _recover_after_provider_update()
+            continue
 
 
 def _provider_label(provider: str | None = None) -> str:
@@ -511,23 +538,35 @@ def _prompt_for_question() -> str | None:
     return question
 
 
-def _render_answer_output(answer_text: str, hits: list[dict]) -> tuple[str, list[int]]:
+def _prepare_answer_output(answer_text: str, hits: list[dict]) -> tuple[str, list[int]]:
     cleaned = clean_answer_text(answer_text)
     cleaned = dedupe_inline_citations(cleaned)
     cleaned, source_numbers = ensure_at_least_one_citation(cleaned, len(hits))
     cleaned, source_numbers = renumber_citations(cleaned, source_numbers)
+    return cleaned, source_numbers
 
+
+def _render_answer_output(
+    answer_text: str,
+    hits: list[dict],
+    *,
+    full_letters: bool = False,
+) -> tuple[str, list[int]]:
+    cleaned, source_numbers = _prepare_answer_output(answer_text, hits)
     parts = [
-        "Answer",
+        _answer_label("Answer:"),
         cleaned,
     ]
-    compact_sources = render_sources(hits, source_numbers, full_letters=False)
+    compact_sources = render_sources(hits, source_numbers, full_letters=full_letters)
     if compact_sources:
-        parts.extend(["", "Sources", compact_sources])
+        parts.extend(["", _heading("Sources:"), compact_sources])
     return "\n".join(parts).strip(), source_numbers
 
 
 def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] | None:
+    print()
+    print(_thinking_label("Thinking..."), flush=True)
+
     hits, evidence = _retrieve_evidence(conn, question)
     if not hits:
         print(f"\n{_warning('No relevant messages found.')}\n")
@@ -552,7 +591,7 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] |
         print(evidence)
         return None
 
-    rendered_output, source_numbers = _render_answer_output(answer, hits)
+    rendered_output, source_numbers = _render_answer_output(answer, hits, full_letters=False)
     print()
     print(rendered_output)
     print()
@@ -681,6 +720,9 @@ def _run_question_flow(conn) -> None:
                     raise SystemExit(0)
                 if recovery == "menu":
                     return
+                if recovery == "ask":
+                    result = None
+                    break
                 if recovery == "retry":
                     continue
                 return
@@ -689,18 +731,24 @@ def _run_question_flow(conn) -> None:
         if result is None:
             continue
         hits, _, source_numbers = result
+        letters_expanded = False
 
         while True:
+            options = [
+                ("ask", "Ask new question"),
+            ]
+            if not letters_expanded:
+                options.append(("letters", "Show full source letters"))
+            options.extend(
+                [
+                    ("menu", "Return to menu"),
+                    ("exit", "Exit"),
+                ]
+            )
             action = _choose_option(
                 "Next step",
                 "Choose what to do next:",
-                [
-                    ("ask", "Ask new question"),
-                    ("letters", "Show full source letters"),
-                    ("menu", "Return to menu"),
-                    ("help", "Help"),
-                    ("exit", "Exit"),
-                ],
+                options,
             )
 
             if action in (None, "exit"):
@@ -709,15 +757,13 @@ def _run_question_flow(conn) -> None:
             if action == "ask":
                 break
             if action == "letters":
-                full_letters = render_sources(hits, source_numbers, full_letters=True)
-                if full_letters:
+                full_letters = render_source_bodies(hits, source_numbers)
+                if full_letters and not letters_expanded:
                     print()
                     print(_heading("Full source letters"))
                     print(full_letters)
                     print()
-                continue
-            if action == "help":
-                _run_help_flow()
+                    letters_expanded = True
                 continue
             if action == "menu":
                 return
