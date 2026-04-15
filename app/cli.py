@@ -6,10 +6,6 @@ import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
-from prompt_toolkit import prompt
-from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.shortcuts import radiolist_dialog
-from rich.console import Console
 
 from app.db import connect
 from app.parse_mbox import parse
@@ -36,7 +32,6 @@ ENV_FILE_PATH = PROJECT_ROOT / ENV_FILE_NAME
 MAX_RETRIEVAL_ROUNDS = 3
 INITIAL_QUERY_LIMIT = 5
 RETRY_QUERY_LIMIT = 3
-console = Console()
 
 
 def _get_provider() -> str:
@@ -223,33 +218,51 @@ def cmd_ingest(args):
 
 
 def _show_help() -> None:
-    console.print()
-    console.print("mailkb commands")
-    console.print("  mailkb          Open the interactive app")
-    console.print('  mailkb ask "question"')
-    console.print('  mailkb search "query"')
-    console.print('  mailkb ingest "<path-to-mbox>"')
-    console.print()
-    console.print("Inside the app")
-    console.print("  Ask a question")
-    console.print("  Review cited source letters after an answer")
-    console.print("  Return to the main menu or exit")
-    console.print()
+    print()
+    print("mailkb commands")
+    print("  mailkb          Open the interactive app")
+    print('  mailkb ask "question"')
+    print('  mailkb search "query"')
+    print('  mailkb ingest "<path-to-mbox>"')
+    print()
+    print("Inside the app")
+    print("  1. Ask a question")
+    print("  2. Show full source letters after an answer")
+    print("  3. Return to the main menu")
+    print("  4. Exit")
+    print()
 
 
-def _menu(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
-    return radiolist_dialog(
-        title=title,
-        text=text,
-        values=options,
-    ).run()
+def _choose_option(title: str, text: str, options: list[tuple[str, str]]) -> str | None:
+    print()
+    print(title)
+    print(text)
+    for index, (_, label) in enumerate(options, start=1):
+        print(f"  {index}. {label}")
+
+    while True:
+        try:
+            raw = input("Pick a number: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye.")
+            return None
+        if not raw:
+            print("Please enter a number.")
+            continue
+        if not raw.isdigit():
+            print("Please enter a valid number.")
+            continue
+        selected = int(raw)
+        if 1 <= selected <= len(options):
+            return options[selected - 1][0]
+        print("That option is not available.")
 
 
-def _prompt_for_question(history: InMemoryHistory) -> str | None:
+def _prompt_for_question() -> str | None:
     try:
-        question = prompt("Question: ", history=history).strip()
+        question = input("Question: ").strip()
     except (EOFError, KeyboardInterrupt):
-        console.print("\nGoodbye.")
+        print("\nGoodbye.")
         return None
     return question
 
@@ -273,7 +286,7 @@ def _render_answer_output(answer_text: str, hits: list[dict]) -> tuple[str, list
 def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] | None:
     hits, evidence = _retrieve_evidence(conn, question)
     if not hits:
-        console.print("\nNo relevant messages found.\n")
+        print("\nNo relevant messages found.\n")
         return None
 
     try:
@@ -292,23 +305,21 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] |
         return None
 
     if not answer or not answer.strip():
-        console.print("The model returned an empty answer.\n")
-        console.print("Retrieved sources:\n")
-        console.print(evidence)
+        print("The model returned an empty answer.\n")
+        print("Retrieved sources:\n")
+        print(evidence)
         return None
 
     rendered_output, source_numbers = _render_answer_output(answer, hits)
-    console.print()
-    console.print(rendered_output)
-    console.print()
+    print()
+    print(rendered_output)
+    print()
     return hits, rendered_output, source_numbers
 
 
 def _run_question_flow(conn) -> None:
-    question_history = InMemoryHistory()
-
     while True:
-        question = _prompt_for_question(question_history)
+        question = _prompt_for_question()
         if question is None:
             return
         if not question:
@@ -320,7 +331,7 @@ def _run_question_flow(conn) -> None:
         hits, _, source_numbers = result
 
         while True:
-            action = _menu(
+            action = _choose_option(
                 "Next step",
                 "Choose what to do next:",
                 [
@@ -333,17 +344,17 @@ def _run_question_flow(conn) -> None:
             )
 
             if action in (None, "exit"):
-                console.print("Goodbye.")
+                print("Goodbye.")
                 raise SystemExit(0)
             if action == "ask":
                 break
             if action == "letters":
                 full_letters = render_sources(hits, source_numbers, full_letters=True)
                 if full_letters:
-                    console.print()
-                    console.print("Full source letters")
-                    console.print(full_letters)
-                    console.print()
+                    print()
+                    print("Full source letters")
+                    print(full_letters)
+                    print()
                 continue
             if action == "help":
                 _show_help()
@@ -365,14 +376,14 @@ def _interactive_app() -> None:
     _require_api_key()
     conn = connect(DEFAULT_DB_PATH)
 
-    console.print()
-    console.print("mailkb")
-    console.print("A local Gmail knowledge base for the assignment mailbox.")
-    console.print()
+    print()
+    print("mailkb")
+    print("A local Gmail knowledge base for the assignment mailbox.")
+    print()
 
     try:
         while True:
-            action = _menu(
+            action = _choose_option(
                 "mailkb",
                 "Choose an action:",
                 [
@@ -383,7 +394,7 @@ def _interactive_app() -> None:
             )
 
             if action in (None, "exit"):
-                console.print("Goodbye.")
+                print("Goodbye.")
                 return
             if action == "help":
                 _show_help()

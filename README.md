@@ -29,13 +29,13 @@ The CLI is intentionally minimal and tuned for this assignment mailbox.
 mailkb
 ```
 
-Opens the interactive app with a simple menu:
+Opens the interactive app with a simple numbered menu:
 
 - Ask a question
 - Help
 - Exit
 
-After each answer, the app lets you:
+After each answer, the app lets you choose the next step by number:
 
 - Ask a new question
 - Show full source letters
