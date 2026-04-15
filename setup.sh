@@ -70,6 +70,17 @@ get_env_var() {
     grep -E "^${key}=" .env | head -n 1 | cut -d '=' -f 2-
 }
 
+is_real_key() {
+    local value="$1"
+    [ -n "$value" ] || return 1
+    case "$value" in
+        your-api-key*|your_key*|your-*-key*|changeme*|replace-me*|sk-...|"<your-api-key>"|'"<your-api-key>"')
+            return 1
+            ;;
+    esac
+    return 0
+}
+
 # 3. Create .env from example if it doesn't exist
 if [ ! -f .env ]; then
     cp .env.example .env
@@ -90,6 +101,13 @@ existing_anthropic_key="$(get_env_var "ANTHROPIC_API_KEY")"
 existing_gemini_key="$(get_env_var "GEMINI_API_KEY")"
 existing_llmapi_key="$(get_env_var "LLMAPI_API_KEY")"
 
+has_anthropic_key="false"
+has_gemini_key="false"
+has_llmapi_key="false"
+if is_real_key "$existing_anthropic_key"; then has_anthropic_key="true"; fi
+if is_real_key "$existing_gemini_key"; then has_gemini_key="true"; fi
+if is_real_key "$existing_llmapi_key"; then has_llmapi_key="true"; fi
+
 provider=""
 key_name=""
 model_name=""
@@ -97,42 +115,42 @@ default_model=""
 key_url=""
 skip_provider_prompt="false"
 
-if [ "$existing_provider" = "claude" ] && [ -n "$existing_anthropic_key" ]; then
+if [ "$existing_provider" = "claude" ] && [ "$has_anthropic_key" = "true" ]; then
     provider="claude"
     key_name="ANTHROPIC_API_KEY"
     model_name="ANTHROPIC_MODEL"
     default_model="claude-haiku-4-5"
     key_url="https://console.anthropic.com/settings/keys"
     skip_provider_prompt="true"
-elif [ "$existing_provider" = "gemini" ] && [ -n "$existing_gemini_key" ]; then
+elif [ "$existing_provider" = "gemini" ] && [ "$has_gemini_key" = "true" ]; then
     provider="gemini"
     key_name="GEMINI_API_KEY"
     model_name="GEMINI_MODEL"
     default_model="gemini-2.5-flash"
     key_url="https://aistudio.google.com/apikey"
     skip_provider_prompt="true"
-elif [ "$existing_provider" = "llmapi" ] && [ -n "$existing_llmapi_key" ]; then
+elif [ "$existing_provider" = "llmapi" ] && [ "$has_llmapi_key" = "true" ]; then
     provider="llmapi"
     key_name="LLMAPI_API_KEY"
     model_name="LLMAPI_MODEL"
     default_model="gemini-3-flash-preview"
     key_url="https://app.llmapi.ai/api-keys"
     skip_provider_prompt="true"
-elif [ -z "$existing_provider" ] && [ -n "$existing_anthropic_key" ] && [ -z "$existing_gemini_key" ]; then
+elif [ -z "$existing_provider" ] && [ "$has_anthropic_key" = "true" ] && [ "$has_gemini_key" != "true" ]; then
     provider="claude"
     key_name="ANTHROPIC_API_KEY"
     model_name="ANTHROPIC_MODEL"
     default_model="claude-haiku-4-5"
     key_url="https://console.anthropic.com/settings/keys"
     skip_provider_prompt="true"
-elif [ -z "$existing_provider" ] && [ -n "$existing_gemini_key" ] && [ -z "$existing_anthropic_key" ]; then
+elif [ -z "$existing_provider" ] && [ "$has_gemini_key" = "true" ] && [ "$has_anthropic_key" != "true" ]; then
     provider="gemini"
     key_name="GEMINI_API_KEY"
     model_name="GEMINI_MODEL"
     default_model="gemini-2.5-flash"
     key_url="https://aistudio.google.com/apikey"
     skip_provider_prompt="true"
-elif [ -z "$existing_provider" ] && [ -n "$existing_llmapi_key" ] && [ -z "$existing_anthropic_key" ] && [ -z "$existing_gemini_key" ]; then
+elif [ -z "$existing_provider" ] && [ "$has_llmapi_key" = "true" ] && [ "$has_anthropic_key" != "true" ] && [ "$has_gemini_key" != "true" ]; then
     provider="llmapi"
     key_name="LLMAPI_API_KEY"
     model_name="LLMAPI_MODEL"
@@ -177,12 +195,16 @@ upsert_env_var "LLM_PROVIDER" "$provider"
 upsert_env_var "$model_name" "$default_model"
 
 existing_key="$(get_env_var "$key_name")"
+has_existing_key="false"
+if is_real_key "$existing_key"; then
+    has_existing_key="true"
+fi
 
-if [ "$skip_provider_prompt" = "true" ] && [ -n "$existing_key" ]; then
+if [ "$skip_provider_prompt" = "true" ] && [ "$has_existing_key" = "true" ]; then
     echo "Keeping existing ${key_name}"
 else
     echo ""
-    if [ -n "$existing_key" ]; then
+    if [ "$has_existing_key" = "true" ]; then
         read -r -s -p "${key_name} already exists. Enter new key or press Enter to keep current: " provider_key
         echo ""
     else
@@ -193,7 +215,7 @@ else
     if [ -n "$provider_key" ]; then
         upsert_env_var "$key_name" "$provider_key"
         echo "Saved ${key_name} in .env"
-    elif [ -n "$existing_key" ]; then
+    elif [ "$has_existing_key" = "true" ]; then
         echo "Keeping existing ${key_name}"
     else
         echo "No ${key_name} provided. You can add it later in .env"
