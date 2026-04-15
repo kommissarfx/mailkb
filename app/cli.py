@@ -1,6 +1,7 @@
 """CLI entry point: ingest, ask, chat, and search commands."""
 
 import argparse
+import getpass
 import os
 import sys
 from pathlib import Path
@@ -97,6 +98,100 @@ def _get_provider_error_details() -> tuple[str, str]:
     if provider == "claude":
         return ("ANTHROPIC_API_KEY", "https://console.anthropic.com/settings/keys")
     return ("GEMINI_API_KEY", "https://aistudio.google.com/apikey")
+
+
+def _read_env_lines() -> list[str]:
+    if not ENV_FILE_PATH.exists():
+        return []
+    return ENV_FILE_PATH.read_text(encoding="utf-8").splitlines()
+
+
+def _write_env_lines(lines: list[str]) -> None:
+    ENV_FILE_PATH.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
+def _upsert_env_var(key: str, value: str) -> None:
+    lines = _read_env_lines()
+    updated: list[str] = []
+    found = False
+
+    for line in lines:
+        if line.startswith(f"{key}="):
+            updated.append(f"{key}={value}")
+            found = True
+        else:
+            updated.append(line)
+
+    if not found:
+        updated.append(f"{key}={value}")
+
+    _write_env_lines(updated)
+    os.environ[key] = value
+
+
+def _provider_config(provider: str) -> tuple[str, str, str]:
+    if provider == "claude":
+        return ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "claude-haiku-4-5")
+    return ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-2.5-flash")
+
+
+def _set_provider(provider: str) -> None:
+    key_name, model_name, default_model = _provider_config(provider)
+    _upsert_env_var("LLM_PROVIDER", provider)
+    _upsert_env_var(model_name, os.environ.get(model_name, "").strip() or default_model)
+    print(f"Provider set to {provider}.")
+    print(f"Expected key: {key_name}")
+
+
+def _prompt_for_secret(label: str) -> str | None:
+    try:
+        value = getpass.getpass(f"Enter {label}: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled.")
+        return None
+    if not value:
+        print("No value entered.")
+        return None
+    return value
+
+
+def _enter_new_key_for_current_provider() -> None:
+    key_name, _, _ = _provider_config(_get_provider())
+    value = _prompt_for_secret(key_name)
+    if value:
+        _upsert_env_var(key_name, value)
+        print(f"Saved {key_name} to {ENV_FILE_PATH}")
+
+
+def _recover_from_api_error() -> str:
+    while True:
+        action = _choose_option(
+            "Connection help",
+            "Choose how to fix the provider settings:",
+            [
+                ("new_key", "Enter a new key"),
+                ("switch_claude", "Switch to Claude"),
+                ("switch_gemini", "Switch to Gemini"),
+                ("menu", "Return to main menu"),
+                ("exit", "Exit"),
+            ],
+        )
+
+        if action in (None, "exit"):
+            return "exit"
+        if action == "menu":
+            return "menu"
+        if action == "new_key":
+            _enter_new_key_for_current_provider()
+            return "retry"
+        if action == "switch_claude":
+            _set_provider("claude")
+            _enter_new_key_for_current_provider()
+            return "retry"
+        if action == "switch_gemini":
+            _set_provider("gemini")
+            _enter_new_key_for_current_provider()
+            return "retry"
 
 
 def _merge_hits(existing_hits: list[dict], new_hits: list[dict]) -> list[dict]:
@@ -294,15 +389,15 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] |
     except Exception as e:
         if _is_invalid_api_key_error(e):
             api_key_name, setup_hint = _get_provider_error_details()
-            print(f"Error: {api_key_name} is invalid.", file=sys.stderr)
-            print(f"Update {ENV_FILE_PATH} with a valid key.", file=sys.stderr)
-            print(f"Get key: {setup_hint}", file=sys.stderr)
+            print(f"\nError: {api_key_name} is invalid.")
+            print(f"File: {ENV_FILE_PATH}")
+            print(f"Get key: {setup_hint}")
         else:
-            print("Error calling Gemini API.", file=sys.stderr)
-            print(f"Details: {e}", file=sys.stderr)
+            print("\nError calling the model provider.")
+            print(f"Details: {e}")
             print("\nRetrieved sources (answer generation failed):\n")
             print(evidence)
-        return None
+        raise
 
     if not answer or not answer.strip():
         print("The model returned an empty answer.\n")
@@ -325,7 +420,21 @@ def _run_question_flow(conn) -> None:
         if not question:
             continue
 
-        result = _answer_question(conn, question)
+        while True:
+            try:
+                result = _answer_question(conn, question)
+            except Exception:
+                recovery = _recover_from_api_error()
+                if recovery == "exit":
+                    print("Goodbye.")
+                    raise SystemExit(0)
+                if recovery == "menu":
+                    return
+                if recovery == "retry":
+                    continue
+                return
+            break
+
         if result is None:
             continue
         hits, _, source_numbers = result
