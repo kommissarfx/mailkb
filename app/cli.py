@@ -544,8 +544,6 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str, list[int]] |
         else:
             print(f"\n{_error('Error calling the model provider.')}")
             print(f"Details: {e}")
-            print("\nRetrieved sources (answer generation failed):\n")
-            print(evidence)
         raise
 
     if not answer or not answer.strip():
