@@ -29,7 +29,7 @@ The CLI is intentionally minimal and tuned for this assignment mailbox.
 mailkb
 ```
 
-Opens the interactive app with arrow-key menus:
+Opens the interactive app with a plain main menu:
 
 - Ask
 - Search
@@ -41,7 +41,15 @@ The welcome screen describes the app as:
 
 > AI-powered inbox knowledge base. Ask a question about your emails in natural language and receive an accurate, cited answer.
 
-In `Ask`, press Enter on an empty question to return to the main menu.
+Choosing a top-level section prints `Selected: ...` once when you enter it.
+
+In `Ask`, the app shows:
+
+```text
+Press Enter on an empty question to return to the main menu.
+
+Question:
+```
 
 After each answer, the app lets you:
 
@@ -49,13 +57,21 @@ After each answer, the app lets you:
 - Show full letters
 - Return to menu
 
-The `Search` screen is a read-only evidence browser. It shows a `Results` heading, then the matching emails without calling the model. From there you can run a new search or return to the menu.
+The `Search` screen is a read-only evidence browser. Before each query it shows:
 
-`Help` is an interactive command list with short descriptions, styled like the main command picker.
+```text
+Press Enter on an empty query to return to the main menu.
+
+Search query:
+```
+
+It then shows a `Results` heading and the matching emails without calling the model. From there you can run a new search or return to the menu.
+
+`Help` is the only rich formatted screen. It shows the full command-line and interactive reference, with a single `Back` action at the bottom.
 
 `LLM Provider` is available directly from the main menu, where you can:
 
-- replace the current provider API key
+- change the current API key
 - switch between Claude and Gemini
 - persist the changes into `.env`
 
@@ -99,7 +115,12 @@ Evidence-inspection command. Shows retrieved email evidence without calling the 
 mailkb help
 ```
 
-Prints the command-line and interactive-mode reference.
+Prints the command-line and interactive-mode reference, including:
+
+- `mailkb` - `Open the interactive app.`
+- `mailkb ask "question"` - `Ask AI about your inbox and get a cited answer.`
+- `mailkb search "query"` - `Browse letters by keyword without calling the model.`
+- `mailkb help` - `Show this help screen.`
 
 `ingest` is intentionally not part of the normal user workflow. The bundled mailbox is imported during `setup.sh`, so after installation the expected interface is just:
 

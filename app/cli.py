@@ -41,6 +41,30 @@ INITIAL_QUERY_LIMIT = 5
 RETRY_QUERY_LIMIT = 3
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 CAN_USE_INTERACTIVE_MENUS = sys.stdin.isatty() and sys.stdout.isatty()
+HELP_SECTIONS = [
+    (
+        "Command-line mode",
+        [
+            ("mailkb", "Open the interactive app."),
+            ('mailkb ask "question"', "Ask AI about your inbox and get a cited answer."),
+            (
+                'mailkb search "query"',
+                "Browse letters by keyword without calling the model.",
+            ),
+            ("mailkb help", "Show this help screen."),
+        ],
+    ),
+    (
+        "Interactive mode",
+        [
+            ("Ask", "Ask AI about your inbox and get a cited answer."),
+            ("Search", "Browse letters by keyword without calling the model."),
+            ("Help", "Show this help screen."),
+            ("LLM Provider", "Change provider or update the API key."),
+            ("Exit", "Close mailkb."),
+        ],
+    ),
+]
 
 
 def _style(text: str, code: str) -> str:
@@ -235,6 +259,7 @@ def _recover_after_provider_update() -> str:
             ("ask", "Ask new question"),
             ("menu", "Return to menu"),
         ],
+        echo_selection=False,
     ) or "menu"
 
 
@@ -249,6 +274,7 @@ def _recover_from_api_error() -> str:
                 ("switch_gemini", "Switch to Gemini"),
                 ("menu", "Return to main menu"),
             ],
+            echo_selection=False,
         )
 
         if action is None:
@@ -397,36 +423,24 @@ def cmd_ingest(args):
 
 
 def _help_text() -> str:
-    return "\n".join(
-        [
-            "Command-line mode",
-            "  mailkb Open the interactive app",
-            '  mailkb ask "question"',
-            '  mailkb search "query"',
-            "  mailkb help",
-            "",
-            "Interactive mode",
-            "  Ask. Email Q&A in natural language",
-            "  Search. Look up letters by keyword",
-            "  Help. Browse interactive help topics",
-            "  LLM Provider. Change provider or API key",
-            "  Exit. Close the app",
-            "  In Ask, press Enter on an empty question to return to the main menu",
-        ]
-    )
+    lines: list[str] = []
+    for section_title, entries in HELP_SECTIONS:
+        if lines:
+            lines.append("")
+        lines.append(section_title)
+        for command, description in entries:
+            lines.append(f"  {command} - {description}")
+    return "\n".join(lines)
 
 
 def _show_help_text() -> None:
     print()
-    print(_heading("mailkb help"))
-    for line in _help_text().splitlines():
-        if not line:
-            print()
-            continue
-        if line in {"Command-line mode", "Interactive mode"}:
-            print(_heading(line))
-        else:
-            print(f"  {line}" if not line.startswith("  ") else line)
+    print(_heading("Help"))
+    for section_title, entries in HELP_SECTIONS:
+        print()
+        print(_heading(section_title))
+        for command, description in entries:
+            print(f"  {command} - {description}")
     print()
 
 
@@ -442,13 +456,35 @@ def _option_description(option: tuple[str, ...]) -> str:
     return option[2] if len(option) > 2 else ""
 
 
-def _choose_option(title: str, text: str, options: list[tuple[str, ...]]) -> str | None:
+def _choose_option(
+    title: str,
+    text: str,
+    options: list[tuple[str, ...]],
+    *,
+    echo_selection: bool = True,
+) -> str | None:
     if CAN_USE_INTERACTIVE_MENUS:
-        return _choose_option_interactive(title, text, options)
-    return _choose_option_numeric(title, text, options)
+        return _choose_option_interactive(
+            title,
+            text,
+            options,
+            echo_selection=echo_selection,
+        )
+    return _choose_option_numeric(
+        title,
+        text,
+        options,
+        echo_selection=echo_selection,
+    )
 
 
-def _choose_option_numeric(title: str, text: str, options: list[tuple[str, ...]]) -> str | None:
+def _choose_option_numeric(
+    title: str,
+    text: str,
+    options: list[tuple[str, ...]],
+    *,
+    echo_selection: bool = True,
+) -> str | None:
     print()
     print(_heading(title))
     print(_muted(text))
@@ -476,12 +512,19 @@ def _choose_option_numeric(title: str, text: str, options: list[tuple[str, ...]]
             selected_option = options[selected - 1]
             selected_key = _option_key(selected_option)
             selected_label = _option_label(selected_option)
-            print(_success(f"Selected: {selected_label}"))
+            if echo_selection:
+                print(_success(f"Selected: {selected_label}"))
             return selected_key
         print(_warning("That option is not available."))
 
 
-def _choose_option_interactive(title: str, text: str, options: list[tuple[str, ...]]) -> str | None:
+def _choose_option_interactive(
+    title: str,
+    text: str,
+    options: list[tuple[str, ...]],
+    *,
+    echo_selection: bool = True,
+) -> str | None:
     selected_index = 0
     result: str | None = None
 
@@ -550,17 +593,21 @@ def _choose_option_interactive(title: str, text: str, options: list[tuple[str, .
         for option in options
         if _option_key(option) == result
     )
-    print(_success(f"Selected: {selected_label}"))
+    if echo_selection:
+        print(_success(f"Selected: {selected_label}"))
     return result
 
 
 def _prompt_for_question() -> str | None:
+    print()
+    print("Press Enter on an empty question to return to the main menu.")
+    print()
     try:
-        question = input(f"{_accent('Question (press Enter to return): ')}").strip()
+        question = input("Question: ").strip()
     except (EOFError, KeyboardInterrupt):
         print("\nGoodbye.")
         return None
-    if not question or question.lower() in {"/back", "/menu"}:
+    if not question:
         return "__menu__"
     return question
 
@@ -649,12 +696,103 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
 
 
 def _prompt_for_search_query() -> str | None:
+    print()
+    print("Press Enter on an empty query to return to the main menu.")
+    print()
     try:
-        query = input(f"{_accent('Search query: ')}").strip()
+        query = input("Search query: ").strip()
     except (EOFError, KeyboardInterrupt):
         print("\nGoodbye.")
         return None
+    if not query:
+        return "__menu__"
     return query
+
+
+def _run_help_flow() -> str | None:
+    if CAN_USE_INTERACTIVE_MENUS:
+        return _run_help_flow_interactive()
+    return _run_help_flow_numeric()
+
+
+def _run_help_flow_numeric() -> str | None:
+    print()
+    print(_heading("Help"))
+    for section_title, entries in HELP_SECTIONS:
+        print()
+        print(_heading(section_title))
+        for command, description in entries:
+            print(f"  {command} - {description}")
+    print()
+    print(f"  {_accent('1.')} Back")
+
+    while True:
+        try:
+            raw = input(f"{_accent('Pick a number: ')}").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye.")
+            return None
+        if raw == "1":
+            return "back"
+        print(_warning("Please enter 1 to go back."))
+
+
+def _run_help_flow_interactive() -> str | None:
+    result: str | None = None
+
+    def get_text():
+        fragments: list[tuple[str, str]] = [
+            ("", _strip_ansi(_heading("Help")) + "\n\n"),
+        ]
+        for section_title, entries in HELP_SECTIONS:
+            fragments.append(("bold fg:#67d7ff", f"{section_title}\n"))
+            for command, description in entries:
+                fragments.append(("bold", f"  {command}"))
+                fragments.append(("fg:#9a9a9a", f" - {description}\n"))
+            fragments.append(("", "\n"))
+        fragments.append(("reverse", "❯ Back\n"))
+        fragments.append(("", "\nUse ↑/↓ to move. Press Enter to select."))
+        return fragments
+
+    kb = KeyBindings()
+
+    @kb.add("up")
+    @kb.add("down")
+    def _noop(_event):
+        return
+
+    @kb.add("enter")
+    def _accept(event):
+        nonlocal result
+        result = "back"
+        event.app.exit()
+
+    @kb.add("c-c")
+    @kb.add("c-d")
+    def _cancel(event):
+        event.app.exit()
+
+    root = HSplit(
+        [
+            Window(
+                content=FormattedTextControl(get_text),
+                always_hide_cursor=True,
+            )
+        ]
+    )
+
+    app = Application(
+        layout=Layout(root),
+        key_bindings=kb,
+        full_screen=False,
+        mouse_support=False,
+    )
+    app.run()
+
+    if result is None:
+        print("\nGoodbye.")
+        return None
+    return result
 
 
 def _run_search_flow(conn) -> None:
@@ -662,8 +800,8 @@ def _run_search_flow(conn) -> None:
         query = _prompt_for_search_query()
         if query is None:
             return
-        if not query:
-            continue
+        if query == "__menu__":
+            return
 
         hits = search(conn, query)
         if not hits:
@@ -684,6 +822,7 @@ def _run_search_flow(conn) -> None:
                     ("search", "Run a new search"),
                     ("menu", "Return to menu"),
                 ],
+                echo_selection=False,
             )
             if action is None:
                 return
@@ -700,11 +839,12 @@ def _run_settings_flow() -> str:
             "LLM Provider",
             f"Current provider: {provider}",
             [
-                ("key", f"Change {provider} API key"),
+                ("key", "Change API key"),
                 ("claude", "Switch to Claude"),
                 ("gemini", "Switch to Gemini"),
                 ("back", "Back"),
             ],
+            echo_selection=False,
         )
 
         if action is None:
@@ -722,20 +862,6 @@ def _run_settings_flow() -> str:
             _set_provider("gemini")
             _enter_new_key_for_current_provider()
             continue
-
-
-def _run_help_flow() -> str | None:
-    provider = _provider_label()
-    return _choose_option(
-        "Help",
-        "Choose an item:",
-        [
-            ("ask", "Ask", "Ask a question about the email archive and get a cited answer."),
-            ("search", "Search", "Browse letters by keyword without calling the model."),
-            ("provider", "LLM Provider", f"Current: {provider}. Change provider or update the API key."),
-            ("back", "Back", "Return to the main menu."),
-        ],
-    )
 
 
 def _run_question_flow(conn) -> None:
@@ -784,6 +910,7 @@ def _run_question_flow(conn) -> None:
                 "Next step",
                 "Choose what to do next:",
                 options,
+                echo_selection=False,
             )
 
             if action is None:
@@ -832,11 +959,11 @@ def _interactive_app() -> None:
                 "mailkb",
                 "Choose an action:",
                 [
-                    ("ask", "Ask", "Ask a question about the email archive and get a cited answer."),
-                    ("search", "Search", "Browse letters by keyword without calling the model."),
-                    ("help", "Help", "Browse interactive help topics and shortcuts."),
-                    ("provider", "LLM Provider", f"Current: {_provider_label()}. Change provider or update the API key."),
-                    ("exit", "Exit", "Close mailkb."),
+                    ("ask", "Ask"),
+                    ("search", "Search"),
+                    ("help", "Help"),
+                    ("provider", "LLM Provider"),
+                    ("exit", "Exit"),
                 ],
             )
 
@@ -845,12 +972,8 @@ def _interactive_app() -> None:
                 return
             if action == "help":
                 help_action = _run_help_flow()
-                if help_action == "ask":
-                    _run_question_flow(conn)
-                elif help_action == "search":
-                    _run_search_flow(conn)
-                elif help_action == "provider":
-                    _run_settings_flow()
+                if help_action is None:
+                    return
                 continue
             if action == "provider":
                 _run_settings_flow()
