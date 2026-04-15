@@ -312,6 +312,10 @@ def _select_thread_ids_for_mode(
     if not synthesis:
         return _select_thread_ids(ranked_threads)
 
+    dominant_thread = _select_thread_ids(ranked_threads)
+    if len(dominant_thread) == 1:
+        return dominant_thread
+
     selected: list[str] = []
     for thread_id, score in ranked_threads:
         if score <= 0:

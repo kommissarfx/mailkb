@@ -8,6 +8,7 @@ from datetime import datetime
 _CITATION_RE = re.compile(r"\[(\d+)\]")
 _HEADING_RE = re.compile(r"^\s*(Answer|Sources)\s*:\s*$", re.IGNORECASE | re.MULTILINE)
 _SOURCE_BLOCK_RE = re.compile(r"\n\s*Sources\s*:\s*.*$", re.IGNORECASE | re.DOTALL)
+_SENTENCE_END_RE = re.compile(r'[.!?]["\')\]]*(?=\s|$)')
 INSUFFICIENT_EVIDENCE_ANSWER = "I cannot answer this based on the provided email evidence."
 OUT_OF_SCOPE_ANSWER = (
     "This request is outside the email knowledge base, so I cannot answer it from the provided email evidence."
@@ -34,7 +35,23 @@ def clean_answer_text(text: str) -> str:
     cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
     cleaned = _SOURCE_BLOCK_RE.sub("", cleaned).strip()
     cleaned = _HEADING_RE.sub("", cleaned).strip()
+    cleaned = _trim_incomplete_trailing_sentence(cleaned)
     return cleaned
+
+
+def _trim_incomplete_trailing_sentence(text: str) -> str:
+    """Drop a dangling partial sentence left behind after stripping provider source blocks."""
+    if not text:
+        return text
+
+    if _SENTENCE_END_RE.search(text[-4:]):
+        return text
+
+    sentence_endings = list(_SENTENCE_END_RE.finditer(text))
+    if not sentence_endings:
+        return text
+
+    return text[:sentence_endings[-1].end()].rstrip()
 
 
 def normalize_answer_text(text: str) -> tuple[str, bool]:
