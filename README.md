@@ -88,6 +88,7 @@ For models, I chose smaller frontier models — Gemini 3 Flash and Claude Haiku 
 Provider and API key can be changed at any time from the interactive menu without editing files.
 
 **Interface: CLI**
+
 Avoids frontend build tooling (React/Vite/etc.) and server infrastructure (Flask/FastAPI). Keeps implementation effort focused on retrieval quality, citation accuracy, and the AI pipeline — the core value of the assignment. Arrow-key interactive menus via `prompt_toolkit` give a clean user experience without building a full TUI framework.
 
 **Key libraries:**
