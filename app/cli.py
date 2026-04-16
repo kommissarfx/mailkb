@@ -755,16 +755,6 @@ def _print_answer_view(
     return source_numbers
 
 
-def _print_full_letters_appendix(hits: list[dict], source_numbers: list[int]) -> None:
-    full_letters = render_sources(hits, source_numbers, full_letters=True)
-    if not full_letters:
-        return
-    print()
-    print(_neutral_label("Full letters"))
-    print(full_letters)
-    print()
-
-
 def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
     print()
     print(_thinking_label("Thinking..."), flush=True)
@@ -817,6 +807,19 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
         verified_hits = [hits[i - 1] for i in verified_indices if 1 <= i <= len(hits)]
     else:
         verified_hits = hits
+
+    if verified_hits:
+        verified_evidence = format_evidence(verified_hits)
+        try:
+            if not answer_is_supported(question, answer, verified_evidence):
+                regenerated_answer = generate_answer(question, verified_evidence)
+                if regenerated_answer and answer_is_supported(question, regenerated_answer, verified_evidence):
+                    answer = regenerated_answer
+                else:
+                    answer = INSUFFICIENT_EVIDENCE_ANSWER
+                    verified_hits = []
+        except Exception:
+            pass
 
     return verified_hits, answer
 
@@ -1032,7 +1035,12 @@ def _run_question_flow(conn) -> None:
                 break
             if action == "letters":
                 if source_numbers and not letters_expanded:
-                    _print_full_letters_appendix(hits, source_numbers)
+                    source_numbers = _print_answer_view(
+                        answer_text,
+                        hits,
+                        full_letters=True,
+                        refresh=True,
+                    )
                     letters_expanded = True
                 continue
             if action == "menu":
