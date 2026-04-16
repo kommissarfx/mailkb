@@ -795,18 +795,8 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
     except Exception:
         pass
 
-    # Verify which sources actually back the answer
-    try:
-        verified_indices = verify_answer_sources(
-            question, answer, evidence, len(hits),
-        )
-    except Exception:
-        verified_indices = list(range(1, len(hits) + 1))
-
-    if verified_indices:
-        verified_hits = [hits[i - 1] for i in verified_indices if 1 <= i <= len(hits)]
-    else:
-        verified_hits = hits
+    # Use the retrieved hit set as displayable evidence to avoid under-citation.
+    verified_hits = hits
 
     if verified_hits:
         verified_evidence = format_evidence(verified_hits)
@@ -818,6 +808,16 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
                 else:
                     answer = INSUFFICIENT_EVIDENCE_ANSWER
                     verified_hits = []
+        except Exception:
+            pass
+
+    # Filter display hits to only those the model actually used.
+    if verified_hits:
+        try:
+            used_indices = verify_answer_sources(
+                question, answer, format_evidence(verified_hits), len(verified_hits)
+            )
+            verified_hits = [verified_hits[i - 1] for i in used_indices if 1 <= i <= len(verified_hits)]
         except Exception:
             pass
 

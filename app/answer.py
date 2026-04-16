@@ -492,10 +492,10 @@ def verify_answer_sources(
             max_tokens=64,
         ).strip()
     except Exception:
-        return list(range(1, hit_count + 1))
+        return []
 
     if not text:
-        return list(range(1, hit_count + 1))
+        return []
 
     if text.strip().upper() == "NONE":
         return []
@@ -507,7 +507,7 @@ def verify_answer_sources(
             idx = int(token)
             if 1 <= idx <= hit_count and idx not in verified:
                 verified.append(idx)
-    return verified if verified else list(range(1, hit_count + 1))
+    return verified if verified else []
 
 
 def generate_answer(
