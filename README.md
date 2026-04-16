@@ -57,13 +57,16 @@ mailkb ingest "<path-to-mbox>"
 ## Tech stack
 
 **Language: Python**
+
 Python was the natural choice for this project — it has a strong ecosystem of libraries for parsing email files, working with local databases, and integrating with LLM providers. It's also readable and easy to run locally. Compared to JavaScript (more overhead for this type of data work) and Go (slower to build with, fewer AI integrations), Python offered the best balance of speed, simplicity, and available set of tools.
 
 **Storage: SQLite + FTS5**
+
 It requires no external setup — no database server, no cloud service, no additional credentials. The entire mailbox is stored in a single local file that is easy to inspect, rebuild, or share. 
 FTS5 handles exact-match search well, which is exactly what's needed for factual questions about names, dates, budgets, and project references in this mailbox. Compared to a vector database (Pinecone, Chroma) — which adds infrastructure complexity and works better for large, semantically diverse content — and full-context injection (sending all emails to the model at once, no traceability), SQLite+FTS5 offered the cleanest, most balanced solution for this use case.
 
 **Retrieval: Iterative lexical RAG**
+
 Rather than a single-pass keyword search, the retrieval pipeline uses a two-pass approach with AI-assisted query refinement:
 
 1. Detect the question type: factual (single best answer) or synthesis (broad summary across multiple threads). Synthesis questions — "list all...", "summarize...", "what changed..." — automatically cast a wider net.
