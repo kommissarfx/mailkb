@@ -74,7 +74,7 @@ get_env_var() {
 }
 
 choose_provider_with_arrows() {
-    local options=("Claude (Anthropic)" "Gemini (Google)" "LLMAPI" "Add later (mailkb -> LLM Provider)")
+    local options=("Claude (Anthropic)" "LLMAPI" "Add later (mailkb -> LLM Provider)")
     local selected=0
     local count="${#options[@]}"
     local key=""
@@ -107,7 +107,7 @@ choose_provider_with_arrows() {
             "")
                 break
                 ;;
-            "1"|"2"|"3"|"4")
+            "1"|"2"|"3")
                 selected=$((key - 1))
                 break
                 ;;
@@ -149,14 +149,11 @@ fi
 
 existing_provider="$(get_env_var "LLM_PROVIDER")"
 existing_anthropic_key="$(get_env_var "ANTHROPIC_API_KEY")"
-existing_gemini_key="$(get_env_var "GEMINI_API_KEY")"
 existing_llmapi_key="$(get_env_var "LLMAPI_API_KEY")"
 
 has_anthropic_key="false"
-has_gemini_key="false"
 has_llmapi_key="false"
 if is_real_key "$existing_anthropic_key"; then has_anthropic_key="true"; fi
-if is_real_key "$existing_gemini_key"; then has_gemini_key="true"; fi
 if is_real_key "$existing_llmapi_key"; then has_llmapi_key="true"; fi
 
 provider=""
@@ -173,13 +170,6 @@ if [ "$existing_provider" = "claude" ] && [ "$has_anthropic_key" = "true" ]; the
     default_model="claude-haiku-4-5"
     key_url="https://console.anthropic.com/settings/keys"
     skip_provider_prompt="true"
-elif [ "$existing_provider" = "gemini" ] && [ "$has_gemini_key" = "true" ]; then
-    provider="gemini"
-    key_name="GEMINI_API_KEY"
-    model_name="GEMINI_MODEL"
-    default_model="gemini-2.5-flash"
-    key_url="https://aistudio.google.com/apikey"
-    skip_provider_prompt="true"
 elif [ "$existing_provider" = "llmapi" ] && [ "$has_llmapi_key" = "true" ]; then
     provider="llmapi"
     key_name="LLMAPI_API_KEY"
@@ -187,21 +177,14 @@ elif [ "$existing_provider" = "llmapi" ] && [ "$has_llmapi_key" = "true" ]; then
     default_model="gemini-3-flash-preview"
     key_url="https://app.llmapi.ai/api-keys"
     skip_provider_prompt="true"
-elif [ -z "$existing_provider" ] && [ "$has_anthropic_key" = "true" ] && [ "$has_gemini_key" != "true" ]; then
+elif [ -z "$existing_provider" ] && [ "$has_anthropic_key" = "true" ]; then
     provider="claude"
     key_name="ANTHROPIC_API_KEY"
     model_name="ANTHROPIC_MODEL"
     default_model="claude-haiku-4-5"
     key_url="https://console.anthropic.com/settings/keys"
     skip_provider_prompt="true"
-elif [ -z "$existing_provider" ] && [ "$has_gemini_key" = "true" ] && [ "$has_anthropic_key" != "true" ]; then
-    provider="gemini"
-    key_name="GEMINI_API_KEY"
-    model_name="GEMINI_MODEL"
-    default_model="gemini-2.5-flash"
-    key_url="https://aistudio.google.com/apikey"
-    skip_provider_prompt="true"
-elif [ -z "$existing_provider" ] && [ "$has_llmapi_key" = "true" ] && [ "$has_anthropic_key" != "true" ] && [ "$has_gemini_key" != "true" ]; then
+elif [ -z "$existing_provider" ] && [ "$has_llmapi_key" = "true" ] && [ "$has_anthropic_key" != "true" ]; then
     provider="llmapi"
     key_name="LLMAPI_API_KEY"
     model_name="LLMAPI_MODEL"
@@ -221,32 +204,23 @@ else
         echo ""
         echo "Select model provider:"
         echo "  1) Claude (Anthropic)"
-        echo "  2) Gemini (Google)"
-        echo "  3) LLMAPI"
-        echo "  4) Add later (mailkb -> LLM Provider)"
-        read -r -p "Choose provider [1/2/3/4] (default 1): " provider_choice_num
+        echo "  2) LLMAPI"
+        echo "  3) Add later (mailkb -> LLM Provider)"
+        read -r -p "Choose provider [1/2/3] (default 1): " provider_choice_num
         if [ "$provider_choice_num" = "2" ]; then
             provider_choice="1"
         elif [ "$provider_choice_num" = "3" ]; then
             provider_choice="2"
-        elif [ "$provider_choice_num" = "4" ]; then
-            provider_choice="3"
         fi
     fi
 
     if [ "$provider_choice" = "1" ]; then
-        provider="gemini"
-        key_name="GEMINI_API_KEY"
-        model_name="GEMINI_MODEL"
-        default_model="gemini-2.5-flash"
-        key_url="https://aistudio.google.com/apikey"
-    elif [ "$provider_choice" = "2" ]; then
         provider="llmapi"
         key_name="LLMAPI_API_KEY"
         model_name="LLMAPI_MODEL"
         default_model="gemini-3-flash-preview"
         key_url="https://app.llmapi.ai/api-keys"
-    elif [ "$provider_choice" = "3" ]; then
+    elif [ "$provider_choice" = "2" ]; then
         echo ""
         echo "Skipping provider setup for now."
     else
@@ -278,7 +252,6 @@ else
     provider_label=""
     case "$key_name" in
         ANTHROPIC_API_KEY) provider_label="Anthropic" ;;
-        GEMINI_API_KEY) provider_label="Gemini" ;;
         LLMAPI_API_KEY) provider_label="LLMAPI" ;;
         *) provider_label="$key_name" ;;
     esac

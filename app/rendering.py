@@ -73,23 +73,6 @@ def normalize_answer_text(text: str) -> tuple[str, bool]:
     return cleaned, False
 
 
-def dedupe_inline_citations(text: str) -> str:
-    """Keep the first occurrence of each citation label in the answer text."""
-    seen: set[str] = set()
-
-    def _replace(match: re.Match[str]) -> str:
-        label = match.group(1)
-        if label in seen:
-            return ""
-        seen.add(label)
-        return f"[{label}]"
-
-    deduped = _CITATION_RE.sub(_replace, text)
-    deduped = re.sub(r"\s{2,}", " ", deduped)
-    deduped = re.sub(r"\s+([,.;:])", r"\1", deduped)
-    return deduped.strip()
-
-
 def extract_used_source_numbers(answer_text: str, hit_count: int) -> list[int]:
     """Return cited source numbers in first-appearance order."""
     ordered: list[int] = []
@@ -99,31 +82,6 @@ def extract_used_source_numbers(answer_text: str, hit_count: int) -> list[int]:
             continue
         ordered.append(index)
     return ordered
-
-
-def ensure_at_least_one_citation(answer_text: str, hit_count: int) -> tuple[str, list[int]]:
-    """Fallback to [1] when the model returns an answer without citations."""
-    used = extract_used_source_numbers(answer_text, hit_count)
-    if used or hit_count == 0:
-        return answer_text, used
-    return f"{answer_text.rstrip()} [1]", [1]
-
-
-def renumber_citations(answer_text: str, source_numbers: list[int]) -> tuple[str, list[int]]:
-    """Renumber cited sources to a compact sequence in first-appearance order."""
-    if not source_numbers:
-        return answer_text, source_numbers
-
-    mapping = {original: index for index, original in enumerate(source_numbers, start=1)}
-
-    def _replace(match: re.Match[str]) -> str:
-        original = int(match.group(1))
-        new_number = mapping.get(original)
-        if new_number is None:
-            return match.group(0)
-        return f"[{new_number}]"
-
-    return _CITATION_RE.sub(_replace, answer_text), list(range(1, len(source_numbers) + 1))
 
 
 def render_sources(hits: list[dict], source_numbers: list[int], *, full_letters: bool = False) -> str:

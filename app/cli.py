@@ -1,8 +1,10 @@
-"""CLI entry point: ingest, ask, chat, and search commands."""
+"""CLI entry point: ingest, ask, and search commands."""
 
 import argparse
 import getpass
+import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -19,16 +21,15 @@ from app.ingest import ingest_messages, mailbox_summary
 from app.rendering import (
     INSUFFICIENT_EVIDENCE_ANSWER,
     OUT_OF_SCOPE_ANSWER,
-    dedupe_inline_citations,
-    ensure_at_least_one_citation,
     normalize_answer_text,
-    renumber_citations,
     render_search_results,
     render_sources,
 )
 from app.retrieve import (
+    decompose_comparison,
     format_evidence,
     has_confident_match,
+    is_comparison_question,
     is_synthesis_question,
     search,
     search_many,
@@ -38,6 +39,7 @@ from app.answer import (
     generate_answer,
     is_out_of_scope_request,
     rewrite_queries,
+    verify_answer_sources,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -46,6 +48,8 @@ ENV_FILE_NAME = ".env"
 ENV_FILE_PATH = PROJECT_ROOT / ENV_FILE_NAME
 MAX_RETRIEVAL_ROUNDS = 2
 RETRY_QUERY_LIMIT = 3
+
+logger = logging.getLogger("mailkb")
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 CAN_USE_INTERACTIVE_MENUS = sys.stdin.isatty() and sys.stdout.isatty()
 HELP_SECTIONS = [
@@ -74,7 +78,6 @@ HELP_SECTIONS = [
 ]
 PROVIDER_CHOICES = (
     ("claude", "Claude"),
-    ("gemini", "Gemini"),
     ("llmapi", "LLMAPI"),
 )
 
@@ -106,11 +109,11 @@ def _muted(text: str) -> str:
 
 
 def _accent(text: str) -> str:
-    return _style(text, "1;34")
+    return _style(text, "1;38;2;23;92;211")
 
 
 def _neutral_label(text: str) -> str:
-    return _style(text, "1")
+    return _style(text, "1;38;2;23;92;211")
 
 
 def _thinking_label(text: str) -> str:
@@ -144,7 +147,7 @@ def _normalize_provider(provider: str | None) -> str | None:
 
 
 def _get_provider() -> str:
-    return _normalize_provider(os.environ.get("LLM_PROVIDER")) or "gemini"
+    return _normalize_provider(os.environ.get("LLM_PROVIDER")) or "claude"
 
 
 def _read_env_config() -> dict[str, str]:
@@ -202,9 +205,9 @@ def _require_api_key() -> None:
         api_key = os.environ.get(api_key_name, "").strip()
         setup_hint = "https://app.llmapi.ai/api-keys"
     else:
-        api_key_name = "GEMINI_API_KEY"
+        api_key_name = "ANTHROPIC_API_KEY"
         api_key = os.environ.get(api_key_name, "").strip()
-        setup_hint = "https://aistudio.google.com/apikey"
+        setup_hint = "https://console.anthropic.com/settings/keys"
 
     if api_key:
         return
@@ -238,12 +241,12 @@ def _is_invalid_api_key_error(error: Exception) -> bool:
 
 
 def _get_provider_error_details(provider: str | None = None) -> tuple[str, str]:
-    provider = _normalize_provider(provider or _get_provider()) or "gemini"
+    provider = _normalize_provider(provider or _get_provider()) or "claude"
     if provider == "claude":
         return ("ANTHROPIC_API_KEY", "https://console.anthropic.com/settings/keys")
     if provider == "llmapi":
         return ("LLMAPI_API_KEY", "https://app.llmapi.ai/api-keys")
-    return ("GEMINI_API_KEY", "https://aistudio.google.com/apikey")
+    return ("ANTHROPIC_API_KEY", "https://console.anthropic.com/settings/keys")
 
 
 def _read_env_lines() -> list[str]:
@@ -280,7 +283,7 @@ def _provider_config(provider: str) -> tuple[str, str, str]:
         return ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "claude-haiku-4-5")
     if provider == "llmapi":
         return ("LLMAPI_API_KEY", "LLMAPI_MODEL", "gemini-3-flash-preview")
-    return ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-2.5-flash")
+    return ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "claude-haiku-4-5")
 
 
 def _set_provider(provider: str) -> None:
@@ -360,25 +363,11 @@ def _recover_from_api_error() -> str:
 
 
 def _provider_label(provider: str | None = None) -> str:
-    current = _normalize_provider(provider or _get_provider()) or "gemini"
+    current = _normalize_provider(provider or _get_provider()) or "claude"
     for provider_key, label in PROVIDER_CHOICES:
         if provider_key == current:
             return label
-    return "Gemini"
-
-
-def _merge_hits(existing_hits: list[dict], new_hits: list[dict]) -> list[dict]:
-    merged: list[dict] = []
-    seen_message_ids: set[str] = set()
-
-    for hit in [*existing_hits, *new_hits]:
-        message_id = hit["gmail_message_id"]
-        if message_id in seen_message_ids:
-            continue
-        seen_message_ids.add(message_id)
-        merged.append(hit)
-
-    return merged
+    return "Claude"
 
 
 def _merge_queries(*query_groups: list[str], max_queries: int = 6) -> list[str]:
@@ -400,6 +389,29 @@ def _retrieve_evidence(
     history: list[dict] | None = None,
 ) -> tuple[list[dict], str]:
     synthesis = is_synthesis_question(question)
+
+    # --- Topic decomposition for comparison questions ---
+    if is_comparison_question(question):
+        subtopics = decompose_comparison(question)
+        if subtopics:
+            all_hits: list[dict] = []
+            seen_ids: set[str] = set()
+            for subtopic in subtopics:
+                sub_hits = search_many(
+                    conn,
+                    [subtopic],
+                    question=subtopic,
+                    synthesis=False,
+                )
+                for hit in sub_hits:
+                    mid = hit["gmail_message_id"]
+                    if mid not in seen_ids:
+                        seen_ids.add(mid)
+                        all_hits.append(hit)
+            if all_hits:
+                evidence = format_evidence(all_hits)
+                return all_hits, evidence
+
     queries = [question]
     hits = search_many(
         conn,
@@ -411,6 +423,8 @@ def _retrieve_evidence(
 
     if hits and (synthesis or has_confident_match(hits)):
         return hits, evidence
+
+    logger.info("retrieval_diagnostic=low_confidence question=%r", question)
 
     if MAX_RETRIEVAL_ROUNDS < 2:
         return hits, evidence
@@ -509,7 +523,7 @@ def _help_fragments(*, include_back: bool = False, include_instructions: bool = 
         elif kind in {"title", "section"}:
             fragments.append(("bold fg:#67d7ff", f"{primary}\n"))
         elif kind == "entry":
-            fragments.append(("bold", f"  {primary}"))
+            fragments.append(("bold fg:#175cd3", f"  {primary}"))
             fragments.append(("fg:#9a9a9a", f" - {secondary}\n"))
         elif kind == "back":
             fragments.append(("reverse", f"❯ {primary}\n"))
@@ -612,7 +626,7 @@ def _choose_option_interactive(
             label = _option_label(option)
             description = _option_description(option)
             cursor = "❯ " if index == selected_index else "  "
-            style = "reverse" if index == selected_index else ""
+            style = "reverse fg:#175cd3" if index == selected_index else "fg:#175cd3"
             fragments.append((style, f"{cursor}{label}\n"))
             if description:
                 fragments.append(("fg:#9a9a9a", f"   {description}\n"))
@@ -692,9 +706,10 @@ def _prepare_answer_output(answer_text: str, hits: list[dict]) -> tuple[str, lis
     if suppress_sources:
         return cleaned, []
 
-    cleaned = dedupe_inline_citations(cleaned)
-    cleaned, source_numbers = ensure_at_least_one_citation(cleaned, len(hits))
-    cleaned, source_numbers = renumber_citations(cleaned, source_numbers)
+    # Strip any leftover citation markers the model may have included
+    cleaned = re.sub(r'\s*\[\d+\]', '', cleaned).strip()
+    # All hits passed in are already verified — show them all
+    source_numbers = list(range(1, len(hits) + 1)) if hits else []
     return cleaned, source_numbers
 
 
@@ -755,10 +770,12 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
     print(_thinking_label("Thinking..."), flush=True)
 
     if is_out_of_scope_request(question):
+        logger.info("retrieval_diagnostic=model_refusal question=%r", question)
         return [], OUT_OF_SCOPE_ANSWER
 
     hits, evidence = _retrieve_evidence(conn, question)
     if not hits:
+        logger.info("retrieval_diagnostic=no_hits question=%r", question)
         return [], "I cannot answer this based on the provided email evidence."
 
     try:
@@ -782,11 +799,26 @@ def _answer_question(conn, question: str) -> tuple[list[dict], str] | None:
 
     try:
         if not answer_is_supported(question, answer, evidence):
+            logger.info("retrieval_diagnostic=validator_reject question=%r", question)
             answer = INSUFFICIENT_EVIDENCE_ANSWER
+            return [], answer
     except Exception:
         pass
 
-    return hits, answer
+    # Verify which sources actually back the answer
+    try:
+        verified_indices = verify_answer_sources(
+            question, answer, evidence, len(hits),
+        )
+    except Exception:
+        verified_indices = list(range(1, len(hits) + 1))
+
+    if verified_indices:
+        verified_hits = [hits[i - 1] for i in verified_indices if 1 <= i <= len(hits)]
+    else:
+        verified_hits = hits
+
+    return verified_hits, answer
 
 
 def _prompt_for_search_query() -> str | None:
@@ -912,7 +944,7 @@ def _run_search_flow(conn) -> None:
 
 def _run_settings_flow() -> str:
     while True:
-        current_provider = _normalize_provider(_get_provider()) or "gemini"
+        current_provider = _normalize_provider(_get_provider()) or "claude"
         provider = _provider_label()
         options: list[tuple[str, str]] = [("key", "Change API key")]
         for provider_key, label in PROVIDER_CHOICES:

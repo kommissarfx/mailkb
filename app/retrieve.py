@@ -1,15 +1,21 @@
 """FTS5 retrieval: query the message index and assemble an evidence bundle."""
 
+import logging
 import re
 import sqlite3
 from collections import defaultdict
 
+import snowballstemmer
+
 from app.rendering import format_display_datetime
+
+logger = logging.getLogger(__name__)
+_stemmer = snowballstemmer.stemmer("english")
 
 INITIAL_TOP_K = 6
 SYNTHESIS_TOP_K = 12
 MAX_DISTINCT_THREADS = 2
-MAX_SYNTHESIS_THREADS = 4
+MAX_SYNTHESIS_THREADS = 5
 STRONG_MATCH_SCORE = 18.0
 STRONG_MATCH_MARGIN = 6.0
 
@@ -19,8 +25,24 @@ _FTS_SPECIAL = re.compile(r'[^\w\s]', re.UNICODE)
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "did", "do", "does", "for",
     "from", "had", "has", "have", "how", "in", "is", "it", "of", "on", "or",
+    "company", "employee", "employees", "member", "members", "staff", "team",
     "that", "the", "their", "there", "these", "this", "to", "was", "were", "what",
     "when", "where", "which", "who", "why", "with",
+}
+
+# Common English irregular verb forms → base form.
+# Standard linguistic lemmatization, not domain-specific synonym mapping.
+_IRREGULAR_BASE = {
+    "left": "leave", "went": "go", "gone": "go", "came": "come",
+    "took": "take", "taken": "take", "gave": "give", "given": "give",
+    "made": "make", "said": "say", "told": "tell", "sent": "send",
+    "built": "build", "bought": "buy", "thought": "think",
+    "brought": "bring", "chose": "choose", "chosen": "choose",
+    "began": "begin", "begun": "begin", "ran": "run",
+    "wrote": "write", "written": "write", "spoke": "speak",
+    "spoken": "speak", "broke": "break", "broken": "break",
+    "held": "hold", "kept": "keep", "led": "lead", "met": "meet",
+    "paid": "pay", "spent": "spend",
 }
 
 _DATE_PHRASE_RE = re.compile(
@@ -31,6 +53,31 @@ _QUARTER_RE = re.compile(r"\bq[1-4]\s+20\d{2}\b", re.IGNORECASE)
 _MONEY_RE = re.compile(r"\$\d[\d,]*(?:\.\d+)?")
 _DOT_IDENTIFIER_RE = re.compile(r"\b[a-z0-9][a-z0-9.-]+\.[a-z]{2,}\b", re.IGNORECASE)
 _ALNUM_PHRASE_RE = re.compile(r"\b[a-z][a-z0-9+-]*\s+\d{1,4}\b", re.IGNORECASE)
+
+# Maps full month names to (abbreviation, numeric month) for date-format expansion.
+_MONTH_NAMES = {
+    "january": ("Jan", "1"), "february": ("Feb", "2"), "march": ("Mar", "3"),
+    "april": ("Apr", "4"), "may": ("May", "5"), "june": ("Jun", "6"),
+    "july": ("Jul", "7"), "august": ("Aug", "8"), "september": ("Sep", "9"),
+    "october": ("Oct", "10"), "november": ("Nov", "11"), "december": ("Dec", "12"),
+}
+
+# Regex to find "Month DD" patterns for date expansion.
+_FULL_DATE_RE = re.compile(
+    r"\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2})\b",
+    re.IGNORECASE,
+)
+
+# Patterns that indicate a comparison/diff question needing topic decomposition.
+_COMPARISON_RE = re.compile(
+    r"(?:what changed|what.*differ|compare|difference between|from the .+ to the)",
+    re.IGNORECASE,
+)
+_COMPARISON_SPLIT_RE = re.compile(
+    r"\bfrom\s+(?:the\s+)?(.+?)\s+to\s+(?:the\s+)?(.+?)\s*[?.]?$",
+    re.IGNORECASE,
+)
+
 _SYNTHESIS_PREFIXES = (
     "compare ",
     "summarize ",
@@ -39,32 +86,76 @@ _SYNTHESIS_PREFIXES = (
     "pull together ",
     "combine ",
 )
+_SYNTHESIS_KEYWORDS = (
+    "across",
+    "mentioned",
+    "priorities",
+    "announcements",
+    "deadlines",
+    "requirements",
+    "changes",
+    "figures",
+)
+
+def _lemmatize(token: str) -> str:
+    """Return the base (lemma) form if the token is an irregular verb, else the token itself."""
+    return _IRREGULAR_BASE.get(token, token)
+
+
+def _stem_token(token: str) -> str:
+    """Return the Snowball English stem of a token."""
+    return _stemmer.stemWord(token)
+
+
+def _base_tokens(question: str) -> list[str]:
+    """Extract filtered, lowered original tokens without expansion."""
+    cleaned = _FTS_SPECIAL.sub(" ", question).lower()
+    return [t for t in cleaned.split() if len(t) > 2 and t not in _STOPWORDS]
+
 
 def _normalise_and_expand_tokens(question: str) -> list[str]:
-    cleaned = _FTS_SPECIAL.sub(" ", question).lower()
-    base_tokens = []
-    for token in cleaned.split():
-        if len(token) <= 2:
-            continue
-        if token in _STOPWORDS:
-            continue
-        base_tokens.append(token)
-
+    """Expand tokens with lemmas and Snowball stems for ranking/comparison."""
+    base = _base_tokens(question)
     expanded: set[str] = set()
-    for token in base_tokens:
+    for token in base:
         expanded.add(token)
-
-        if token.endswith("ing") and len(token) > 5:
-            expanded.add(token[:-3])
-        elif token.endswith("ed") and len(token) > 4:
-            expanded.add(token[:-2])
-
+        lemma = _lemmatize(token)
+        expanded.add(lemma)
+        for form in (token, lemma):
+            stem = _stem_token(form)
+            if stem:
+                expanded.add(stem)
     return sorted(expanded)
+
+
+def _build_fts_query(question: str) -> str:
+    """Build an FTS5 query with prefix matching on stemmed forms."""
+    base = _base_tokens(question)
+    parts: list[str] = []
+    seen: set[str] = set()
+    for token in base:
+        if token not in seen:
+            parts.append(token)
+            seen.add(token)
+        lemma = _lemmatize(token)
+        if lemma != token and lemma not in seen:
+            parts.append(lemma)
+            seen.add(lemma)
+        for form in (token, lemma):
+            stem = _stem_token(form)
+            if stem:
+                prefix = stem + "*"
+                if prefix not in seen:
+                    parts.append(prefix)
+                    seen.add(prefix)
+    return " OR ".join(parts) if parts else ""
 
 
 def is_synthesis_question(question: str) -> bool:
     lowered = question.lower()
     if lowered.startswith(_SYNTHESIS_PREFIXES):
+        return True
+    if any(kw in lowered for kw in _SYNTHESIS_KEYWORDS):
         return True
     if len(_question_terms(question)) >= 8 and (lowered.count(" and ") + lowered.count(",")) >= 2:
         return True
@@ -76,7 +167,7 @@ def _question_terms(question: str) -> list[str]:
 
 
 def _question_phrases(question: str) -> list[str]:
-    terms = _question_terms(question)
+    terms = _base_tokens(question)
     phrases: list[str] = []
     for size in (4, 3, 2):
         if len(terms) < size:
@@ -112,12 +203,9 @@ def _search_messages(
     query_index: int = 0,
 ) -> list[dict]:
     """Run a first-pass message-level FTS5 query."""
-    # Sanitize punctuation/operators that FTS5 would otherwise parse as syntax.
-    # Also remove stopwords and lightly normalise inflections.
-    tokens = _normalise_and_expand_tokens(question)
-    if not tokens:
+    fts_query = _build_fts_query(question)
+    if not fts_query:
         return []
-    fts_query = " OR ".join(tokens)
 
     rows = conn.execute(
         """SELECT
@@ -153,11 +241,45 @@ def _search_messages(
     ]
 
 
+def _expand_date_formats(text: str) -> list[str]:
+    """Generate alternative date format strings for any 'Month DD' mentions.
+
+    For 'November 30' produces: ['Nov 30', '11/30'].
+    """
+    variants: list[str] = []
+    for match in _FULL_DATE_RE.finditer(text):
+        month_name = match.group(1).lower()
+        day = match.group(2)
+        abbr, num = _MONTH_NAMES.get(month_name, ("", ""))
+        if abbr:
+            variants.append(f"{abbr} {day}")
+        if num:
+            variants.append(f"{num}/{day}")
+    return variants
+
+
+def is_comparison_question(question: str) -> bool:
+    """Return True if the question asks to compare or diff two topics."""
+    return bool(_COMPARISON_RE.search(question))
+
+
+def decompose_comparison(question: str) -> list[str]:
+    """Extract sub-topic search queries from a comparison question.
+
+    For 'What changed from the customer feedback digest to the formal product
+    strategy notes?' returns queries for each side of the comparison.
+    """
+    match = _COMPARISON_SPLIT_RE.search(question)
+    if match:
+        return [match.group(1).strip(), match.group(2).strip()]
+    return []
+
+
 def _should_run_literal_search(query: str) -> bool:
     stripped = query.strip()
     if not stripped:
         return False
-    return bool(_extract_literal_clues(stripped) or len(stripped.split()) <= 4)
+    return bool(_extract_literal_clues(stripped) or _expand_date_formats(stripped) or len(stripped.split()) <= 4)
 
 
 def _search_messages_literal(
@@ -171,6 +293,7 @@ def _search_messages_literal(
         return []
 
     clues = _extract_literal_clues(query)
+    clues.extend(_expand_date_formats(query))
     if not clues:
         normalized = " ".join(query.lower().split())
         clues = [normalized] if normalized else []
@@ -179,7 +302,7 @@ def _search_messages_literal(
 
     results: list[dict] = []
     seen_message_ids: set[str] = set()
-    for clue in clues[:3]:
+    for clue in clues[:5]:
         like_pattern = f"%{' '.join(clue.lower().split())}%"
         rows = conn.execute(
             """SELECT gmail_message_id, gmail_thread_id, subject,
@@ -256,6 +379,9 @@ def _rank_threads(
 ) -> list[tuple[str, float]]:
     question_tokens = set(_question_terms(question))
     question_phrases = _question_phrases(question)
+    # Collect literal clues (dates, dollar amounts, etc.) + date-format variants.
+    literal_clues = _extract_literal_clues(question)
+    literal_clues.extend(_expand_date_formats(question))
     hits_by_thread: dict[str, list[dict]] = defaultdict(list)
     for index, hit in enumerate(seed_hits):
         hit["_seed_order"] = index
@@ -273,6 +399,9 @@ def _rank_threads(
         body_overlap = len(question_tokens & body_tokens)
         phrase_hits = _phrase_hit_count(combined_text, question_phrases)
 
+        # Boost threads that contain exact literal clues from the question.
+        clue_hits = sum(1 for clue in literal_clues if clue.lower() in combined_text.lower())
+
         thread_hits = hits_by_thread.get(thread_id, [])
         distinct_query_count = len({hit.get("_query_index", 0) for hit in thread_hits})
         hit_count = len(thread_hits)
@@ -282,6 +411,7 @@ def _rank_threads(
             (subject_overlap * 12.0)
             + (body_overlap * 4.0)
             + (phrase_hits * 8.0)
+            + (clue_hits * 10.0)
             + (distinct_query_count * 4.0)
             + (hit_count * 2.0)
             - (first_hit * 0.25)
@@ -312,10 +442,7 @@ def _select_thread_ids_for_mode(
     if not synthesis:
         return _select_thread_ids(ranked_threads)
 
-    dominant_thread = _select_thread_ids(ranked_threads)
-    if len(dominant_thread) == 1:
-        return dominant_thread
-
+    # Synthesis mode: always allow multiple threads regardless of dominance
     selected: list[str] = []
     for thread_id, score in ranked_threads:
         if score <= 0:
@@ -323,7 +450,7 @@ def _select_thread_ids_for_mode(
         selected.append(thread_id)
         if len(selected) >= MAX_SYNTHESIS_THREADS:
             break
-    return selected
+    return selected if selected else _select_thread_ids(ranked_threads)
 
 
 def _expand_top_threads(

@@ -1,11 +1,14 @@
-"""Generate grounded answers and retrieval queries via Gemini, Claude, or LLMAPI."""
+"""Generate grounded answers and retrieval queries via Claude or LLMAPI."""
 
 import json
+import logging
 import os
 import re
 import ssl
 import urllib.error
 import urllib.request
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_INSTRUCTION = """\
 You are an AI assistant for a corporate email knowledge base. Your task is to answer user questions based strictly on the provided email evidence.
@@ -16,39 +19,29 @@ You will be provided with a user's question and a set of retrieved email message
 1. RELY ONLY ON EVIDENCE: Answer the question using only the facts and details contained in the provided emails. Do not include outside knowledge, assumptions, or inferences.
 2. ADMIT INSUFFICIENT DATA: If the provided emails do not contain enough information to answer the question accurately, explicitly state: "I cannot answer this based on the provided email evidence." Do not guess or fabricate information.
 3. NO METADATA HALLUCINATION: Never invent, guess, or modify metadata (Sender, Date, Message-ID, Thread, etc.). Use the exact strings provided in the evidence bundle.
-4. CITE YOUR SOURCES: When an answer is evidence-backed, list the specific emails used in a dedicated Sources section at the end of your response.
-5. CONVERSATIONAL SCOPE: When a follow-up question refers to "other messages", "more replies", "what else", or similar, restrict your answer to the same email thread (Thread ID) discussed in the previous exchange. Do not broaden to unrelated threads.
-6. SOURCE BOUNDARY: Use only the provided email evidence bundle in the current conversation (for example, the attached mailbox export). Do not use web search, external tools, external files, or prior/background knowledge.
-7. INSUFFICIENT EVIDENCE OUTPUT: If evidence is insufficient, return only this exact sentence and nothing else: "I cannot answer this based on the provided email evidence."
-8. OUT-OF-SCOPE OUTPUT: If the request is outside this email knowledge base, return only this exact sentence and nothing else: "This request is outside the email knowledge base, so I cannot answer it from the provided email evidence."
+4. CONVERSATIONAL SCOPE: When a follow-up question refers to "other messages", "more replies", "what else", or similar, restrict your answer to the same email thread (Thread ID) discussed in the previous exchange. Do not broaden to unrelated threads.
+5. SOURCE BOUNDARY: Use only the provided email evidence bundle in the current conversation (for example, the attached mailbox export). Do not use web search, external tools, external files, or prior/background knowledge.
+6. INSUFFICIENT EVIDENCE OUTPUT: If evidence is insufficient, return only this exact sentence and nothing else: "I cannot answer this based on the provided email evidence."
+7. OUT-OF-SCOPE OUTPUT: If the request is outside this email knowledge base, return only this exact sentence and nothing else: "This request is outside the email knowledge base, so I cannot answer it from the provided email evidence."
 
-## Response format (exact)
-Answer:
-[Your concise, grounded response to the question] [1]
+## Response format
+Answer with a concise, grounded response. Do NOT include source citations, source lists, or bracketed references like [1] or [2] in your answer. The sources will be shown separately by the system.
 
-Sources:
-[1] 
-subject: [Exact Subject]
-from: [Exact Sender]
-to: [Exact Recipients]
-date: [Exact Date]
+Prefer a short evidence-based summary over a one-line reply. Usually give 2-4 sentences with the key decision or fact, the most important supporting context, and any important caveat or next step if the emails mention one.
 
-## Additional constraints
-- Use bracketed citations like [1], [2] in the Answer section for every factual claim. Place them logically at the end of the paragraph where the information from the source was used.
-- Do not include emails in Sources that were not used in the Answer.
-- Keep the Answer grounded in quoted or clearly attributable evidence from the provided bundle.
-- Prefer a short evidence-based summary over a one-line reply. Usually give 2-4 sentences with the key decision or fact, the most important supporting context, and any important caveat or next step if the emails mention one.
-- If no evidence-backed answer is possible, do not include a Sources section.
+If no evidence-backed answer is possible, do not include a Sources section.
 """
 
 REWRITE_INSTRUCTION = """\
 You are a retrieval planner for lexical email search. \
-Given a question (and optional conversation context), generate up to 3 concise \
-standalone search queries that capture the same intent with varied phrasing. \
+Given a question (and optional conversation context), generate 2 to 4 concise \
+standalone keyword search queries that capture the same intent with varied phrasing. \
+Each query must be 2–5 words. No full sentences.
+
 Use distinct search families when possible:
-- one literal/entity-focused query
+- one literal/entity-focused query (names, tools, dates)
 - one query using internal corporate or subject-line wording
-- one query using alternate action/date phrasing
+- one query using alternate action/event phrasing or inflection variants
 Each query should emphasize likely mailbox wording (entities, actions, decisions, dates). \
 Prefer short search phrases over full questions. \
 Do not include explanations.
@@ -57,7 +50,8 @@ Output format rules:
 - One query per line
 - No numbering
 - No bullets
-- No extra text"""
+- No extra text
+- Minimum 2 queries, maximum 4 queries"""
 
 RELEVANCE_INSTRUCTION = """\
 You are judging whether current retrieved email evidence is relevant enough to answer a user question.
@@ -88,6 +82,29 @@ Validation rules:
 Output rules:
 - If the drafted answer is fully supported by the provided evidence, output exactly: SUPPORTED
 - Otherwise output exactly: UNSUPPORTED
+"""
+
+SOURCE_VERIFICATION_INSTRUCTION = """\
+You are verifying which email sources actually contain the information used in an answer.
+
+You will receive:
+- The user's question
+- A drafted answer
+- A numbered list of email sources
+
+For each source, check whether it contains specific facts, decisions, or details that the answer relies on. A source is verified if the answer directly uses information from that email.
+
+Rules:
+- Only include sources whose content is directly reflected in the answer.
+- Do NOT include sources that merely share keywords or topics but were not used.
+- Do NOT include sources about a different subject that happens to use similar business language.
+- If no sources support the answer, output exactly: NONE
+
+Output format:
+- Output ONLY the source numbers (from the Source [N] labels) that support the answer, one per line.
+- Example:
+2
+4
 """
 
 REQUEST_SCOPE_INSTRUCTION = """\
@@ -178,14 +195,7 @@ def is_out_of_scope_request(question: str) -> bool:
     return text.upper() == "OUT_OF_SCOPE"
 
 def _get_provider() -> str:
-    return os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
-
-
-def _get_gemini_client_and_model():
-    from google import genai
-
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite-preview")
-    return genai.Client(), model
+    return os.environ.get("LLM_PROVIDER", "claude").strip().lower()
 
 
 def _get_claude_client_and_model():
@@ -341,24 +351,13 @@ def _generate_instruction_text(system_instruction: str, prompt: str, max_tokens:
             max_tokens=max_tokens,
         )
 
-    from google.genai import types
-
-    client, model = _get_gemini_client_and_model()
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=0.0,
-        ),
-    )
-    return response.text or ""
+    raise RuntimeError(f"Unknown LLM provider: {provider}")
 
 
 def rewrite_queries(
     history: list[dict] | None,
     question: str,
-    max_queries: int = 5,
+    max_queries: int = 4,
 ) -> list[str]:
     """Rewrite a user question into up to N standalone lexical search queries.
 
@@ -393,12 +392,6 @@ def rewrite_queries(
     if planned:
         return planned
     return _dedupe_queries([question, *exploratory_queries(question, max_queries=max_queries)], max_queries)
-
-
-def rewrite_query(history: list[dict] | None, question: str) -> str:
-    """Backward-compatible single-query helper used by older call sites."""
-    queries = rewrite_queries(history=history, question=question, max_queries=1)
-    return queries[0] if queries else question
 
 
 def assess_relevance_and_plan_queries(
@@ -450,18 +443,6 @@ def assess_relevance_and_plan_queries(
     return False, _dedupe_queries(parsed, max_queries)
 
 
-def refine_queries(question: str, evidence: str, max_queries: int = 3) -> list[str]:
-    """Backward-compatible helper for call sites expecting only retry queries."""
-    is_relevant, queries = assess_relevance_and_plan_queries(
-        question=question,
-        evidence=evidence,
-        max_queries=max_queries,
-    )
-    if is_relevant:
-        return []
-    return queries
-
-
 def answer_is_supported(question: str, answer: str, evidence: str) -> bool:
     """Return False only when the validator explicitly rejects the drafted answer."""
     prompt = (
@@ -484,6 +465,49 @@ def answer_is_supported(question: str, answer: str, evidence: str) -> bool:
     if decision == "UNSUPPORTED":
         return False
     return True
+
+
+def verify_answer_sources(
+    question: str,
+    answer: str,
+    evidence: str,
+    hit_count: int,
+) -> list[int]:
+    """Return 1-based source indices whose content is actually used in the answer.
+
+    Asks the LLM to cross-check the answer against each numbered source and
+    return only those that contain facts reflected in the answer.
+    Falls back to all sources on provider errors.
+    """
+    prompt = (
+        f"Question: {question}\n\n"
+        f"Drafted answer:\n{answer}\n\n"
+        f"Email sources:\n{evidence}"
+    )
+
+    try:
+        text = _generate_instruction_text(
+            system_instruction=SOURCE_VERIFICATION_INSTRUCTION,
+            prompt=prompt,
+            max_tokens=64,
+        ).strip()
+    except Exception:
+        return list(range(1, hit_count + 1))
+
+    if not text:
+        return list(range(1, hit_count + 1))
+
+    if text.strip().upper() == "NONE":
+        return []
+
+    verified: list[int] = []
+    for line in text.splitlines():
+        line = line.strip()
+        for token in re.findall(r'\d+', line):
+            idx = int(token)
+            if 1 <= idx <= hit_count and idx not in verified:
+                verified.append(idx)
+    return verified if verified else list(range(1, hit_count + 1))
 
 
 def generate_answer(
@@ -538,35 +562,4 @@ def generate_answer(
             max_tokens=2048,
         )
 
-    from google.genai import types
-
-    client, model = _get_gemini_client_and_model()
-
-    contents = []
-    if history:
-        for turn in history:
-            role = "user" if turn["role"] == "user" else "model"
-            contents.append(types.Content(
-                role=role,
-                parts=[types.Part(text=turn["text"])],
-            ))
-
-    user_prompt = (
-        f"Question: {question}\n\n"
-        f"Evidence from the email archive:\n\n{evidence}"
-    )
-    contents.append(types.Content(
-        role="user",
-        parts=[types.Part(text=user_prompt)],
-    ))
-
-    response = client.models.generate_content(
-        model=model,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.2,
-        ),
-    )
-
-    return response.text
+    raise RuntimeError(f"Unknown LLM provider: {provider}")
